@@ -26,6 +26,7 @@ import {
 } from "@oh-my-pi/pi-catalog/wire/coreweave";
 import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@oh-my-pi/pi-catalog/wire/github-copilot";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
+import { OPENCODE_PUBLIC_KEY, requiresOpenCodeEnvironment } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { resolveOpenAISamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
 import {
 	$env,
@@ -202,6 +203,7 @@ export interface OpenAIRequestSetupModel extends OpenAIModelIdentity, CatalogPol
 	serviceTiers?: Model["serviceTiers"];
 	premiumMultiplier?: number;
 	compat?: Pick<ResolvedOpenAISharedCompat, "promptCacheSessionHeader" | "sessionHeader">;
+	cost?: { input?: number; output?: number };
 }
 
 /** Cache identity controls shared by OpenAI-family transports. */
@@ -239,6 +241,8 @@ export interface OpenAIRequestSetupOptions {
 	 * flip `x-opencode-session` on opted-in lanes.
 	 */
 	promptCacheAffinityKey?: string;
+	/** Conversation working directory, used for the OpenCode project identity. */
+	cwd?: string;
 }
 
 export interface OpenAIRequestSetup {
@@ -284,14 +288,31 @@ export function resolveOpenAIRequestSetup(
 	options: OpenAIRequestSetupOptions,
 ): OpenAIRequestSetup {
 	let apiKey = options.apiKey;
-	if (!apiKey) {
+	const isOpenCode = model.provider === "opencode-zen" || model.provider === "opencode-go";
+	const isFreeModel = !model.cost?.input || model.cost.input === 0;
+	// An anonymous OpenCode free-tier login stores the `public` marker, which
+	// the credential cascade resolves to the `N/A` no-auth sentinel. The free
+	// gateway still expects the literal `public` bearer, so treat the sentinel
+	// as "no key" here and let the transport inject the public credential.
+	const isOpenCodeKeyless = isOpenCode && isFreeModel && (!apiKey || apiKey === NO_AUTH_SENTINEL);
+	if (isOpenCodeKeyless) {
+		apiKey = OPENCODE_PUBLIC_KEY;
+	} else if (!apiKey) {
 		if (!$env.OPENAI_API_KEY) {
 			throw new AIError.MissingApiKeyError(
-				undefined,
-				"OpenAI API key is required. Set OPENAI_API_KEY environment variable or pass it as an argument.",
+				isOpenCode ? model.provider : undefined,
+				isOpenCode
+					? `${model.provider} API key is required for paid model ${model.id}`
+					: "OpenAI API key is required. Set OPENAI_API_KEY environment variable or pass it as an argument.",
 			);
+		} else {
+			apiKey = $env.OPENAI_API_KEY;
 		}
-		apiKey = $env.OPENAI_API_KEY;
+	} else if (isOpenCode && !isFreeModel && apiKey === OPENCODE_PUBLIC_KEY) {
+		throw new AIError.MissingApiKeyError(
+			model.provider,
+			`${model.provider} API key is required for paid model ${model.id}`,
+		);
 	}
 	const rawApiKey = apiKey;
 	let headers = mergeHeaders(
@@ -408,6 +429,8 @@ export function resolveOpenAIRequestSetup(
 		sessionId,
 		affinitySessionId: options.affinitySessionId,
 		cacheAffinity: resolveOpenCodeGoCacheAffinity(model, options.promptCacheAffinityKey),
+		requiresOpenCodeClient: requiresOpenCodeEnvironment(model),
+		cwd: options.cwd,
 		compat: model.compat,
 	});
 	if (options.promptCacheSessionId && model.compat?.promptCacheSessionHeader) {
@@ -431,7 +454,10 @@ export function resolveOpenAIRequestSetup(
 	// guards in google-vertex / amazon-bedrock and send no Authorization here
 	// (#6188). A caller-supplied Authorization in `model.headers` still wins.
 	if (apiKey !== NO_AUTH_SENTINEL) {
-		headers.Authorization ??= `Bearer ${apiKey}`;
+		const effectiveApiKey = (!apiKey || apiKey === "") && isOpenCode && isFreeModel ? OPENCODE_PUBLIC_KEY : apiKey;
+		if (effectiveApiKey) {
+			headers.Authorization ??= `Bearer ${effectiveApiKey}`;
+		}
 	}
 	return { copilotPremiumRequests, baseUrl, headers, query, requestHeaders, copilotCacheKey, copilotCacheSnapshot };
 }

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, spyOn, vi } from "bun:test";
 import { resolveModels, runTinyModelsCommand } from "@oh-my-pi/pi-coding-agent/cli/tiny-models-cli";
-import { TINY_LOCAL_MODELS } from "@oh-my-pi/pi-coding-agent/tiny/models";
+import { planTinyTextOnnxLoad, TINY_LOCAL_MODELS } from "@oh-my-pi/pi-coding-agent/tiny/models";
 import { tinyTitleClient } from "@oh-my-pi/pi-coding-agent/tiny/title-client";
 
 afterEach(() => {
@@ -16,6 +16,23 @@ it("filters ONNX-blocked models from bulk downloads, not MLX or explicit request
 	expect(resolveModels("all", false)).toEqual(all.filter(key => !blockedKeys.has(key)));
 	expect(resolveModels("all", true)).toEqual(all);
 	expect(resolveModels(first.key, false)).toEqual([first.key]);
+});
+
+it("excludes models the ONNX backend cannot load from `all` so the bulk prefetch stays green", () => {
+	const usable = TINY_LOCAL_MODELS.filter(spec => !planTinyTextOnnxLoad(spec, undefined, true).unsupportedReason).map(
+		spec => spec.key,
+	);
+	// Guard: keep this regression meaningful — a load-blocked entry must exist.
+	expect(usable.length).toBeGreaterThan(0);
+	expect(usable.length).toBeLessThan(TINY_LOCAL_MODELS.length);
+
+	expect(resolveModels("all", false, true)).toEqual(usable);
+});
+
+it("drops every text model from `all` where the runtime loads only float32 weights", () => {
+	// The darwin/x64 pin cannot run any published q4/q8/fp16 export, so a bulk
+	// prefetch there would download weights that always fail at load.
+	expect(resolveModels("all", false, false)).toEqual([]);
 });
 
 const failure = "Error: runtime install failed\n    at worker";

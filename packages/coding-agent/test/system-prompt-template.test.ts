@@ -38,14 +38,20 @@ async function withDiscoveryHome<T>(fn: (paths: DiscoveryPaths) => Promise<T>): 
 	using tempDir = TempDir.createSync("omp-system-prompt-template-discovery-");
 	const home = tempDir.join("home");
 	const homedirSpy = spyOn(os, "homedir").mockReturnValue(home);
+	// HOME alone does not relocate the agent dir: `refreshDirsFromEnv` still honours
+	// PI_CODING_AGENT_DIR / PI_CONFIG_DIR, and a sibling test file that called
+	// `setAgentDir` in this shared process can leave either behind. Pin both to the
+	// temp home so discovery cannot resolve a path outside it.
 	const previous = {
 		HOME: process.env.HOME,
 		USERPROFILE: process.env.USERPROFILE,
 		PI: process.env.PI_CODING_AGENT_DIR,
+		PI_CONFIG_DIR: process.env.PI_CONFIG_DIR,
 	};
 	process.env.HOME = home;
 	process.env.USERPROFILE = home;
 	restoreEnvValue("PI_CODING_AGENT_DIR", undefined);
+	restoreEnvValue("PI_CONFIG_DIR", undefined);
 	__resetDirsFromEnvForTests();
 	try {
 		const cwd = tempDir.join("project");
@@ -55,6 +61,7 @@ async function withDiscoveryHome<T>(fn: (paths: DiscoveryPaths) => Promise<T>): 
 		restoreEnvValue("HOME", previous.HOME);
 		restoreEnvValue("USERPROFILE", previous.USERPROFILE);
 		restoreEnvValue("PI_CODING_AGENT_DIR", previous.PI);
+		restoreEnvValue("PI_CONFIG_DIR", previous.PI_CONFIG_DIR);
 		__resetDirsFromEnvForTests();
 	}
 }

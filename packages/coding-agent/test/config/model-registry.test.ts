@@ -7,8 +7,9 @@ import {
 	ALIBABA_TOKEN_PLAN_CN_BASE_URL,
 	serializeAlibabaTokenPlanCredential,
 } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { runModelsListing } from "../../src/cli/models-cli";
-import { ModelRegistry } from "../../src/config/model-registry";
+import { kNoAuth, ModelRegistry } from "../../src/config/model-registry";
 
 const dynamicModel = (id: string) => ({
 	id,
@@ -346,5 +347,74 @@ describe("ModelRegistry", () => {
 			apiKey: "test-key",
 			headers: { "x-test": "value" },
 		});
+	});
+
+	test("resolves the no-auth sentinel for a keyless transport provider", async () => {
+		const keylessModel = buildModel({
+			id: "big-pickle",
+			name: "Big Pickle",
+			api: "openai-completions",
+			provider: "opencode-zen",
+			baseUrl: "https://opencode.ai/zen/v1",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1000,
+			maxTokens: 100,
+		});
+
+		expect(await registry.getApiKey(keylessModel)).toBe(kNoAuth);
+	});
+
+	test("reports configured auth for a keyless transport provider with no stored credential", () => {
+		const keylessModel = buildModel({
+			id: "qwen4-max-free",
+			name: "Qwen4 Max Free",
+			api: "openai-completions",
+			provider: "opencode-zen",
+			baseUrl: "https://opencode.ai/zen/v1",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1000,
+			maxTokens: 100,
+		});
+
+		expect(registry.hasConfiguredAuth(keylessModel)).toBe(true);
+	});
+
+	test("does not report configured auth for a paid lane on a keyless transport provider", async () => {
+		const paidModel = buildModel({
+			id: "deepseek-v4.1-flash",
+			name: "DeepSeek V4.1 Flash",
+			api: "openai-completions",
+			provider: "opencode-zen",
+			baseUrl: "https://opencode.ai/zen/v1",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0.12, output: 0.4, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1000,
+			maxTokens: 100,
+		});
+
+		expect(registry.hasConfiguredAuth(paidModel)).toBe(false);
+		expect(await registry.getApiKey(paidModel)).toBeUndefined();
+	});
+
+	test("does not treat unauthenticated-only discovery providers as configured", () => {
+		const vertexModel = buildModel({
+			id: "gemini-2.5-pro",
+			name: "Gemini 2.5 Pro",
+			api: "google-vertex",
+			provider: "google-vertex",
+			baseUrl: "https://us-central1-aiplatform.googleapis.com",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1000,
+			maxTokens: 100,
+		});
+
+		expect(registry.hasConfiguredAuth(vertexModel)).toBe(false);
 	});
 });

@@ -318,6 +318,7 @@ export const AXES: Readonly<Record<string, AxisDef>> = {
 	"stream-idle-timeout-ms": wire("streamIdleTimeoutMs", [...OAI, "anthropic", "bedrock", "google"]),
 	"strip-image-input": wire("stripImageInput", [...OAI, "anthropic", "google"]),
 	"supports-forced-tool-choice": wire("supportsForcedToolChoice", [...OAI, "anthropic", "bedrock"]),
+	"requires-opencode-environment": wire("requiresOpenCodeEnvironment", [...OAI, "anthropic"]),
 	"supports-none-tool-choice": wire("supportsNoneToolChoice", ["anthropic"]),
 	"sampling-parameters": wire("samplingParameters", [...OAI, "google"], "array", SAMPLING_PARAMETER_NAMES),
 	"supports-sampling-params": wire("supportsSamplingParams", [

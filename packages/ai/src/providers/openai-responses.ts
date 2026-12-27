@@ -1,5 +1,6 @@
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { resolveResponsesWebSocketPreference } from "@oh-my-pi/pi-catalog/compat/responses-websocket";
+import { requiresOpenCodeEnvironment } from "@oh-my-pi/pi-catalog/wire/opencode";
 import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { minimumSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
 import { $flag, cloneJsonTree, isUnexpectedSocketCloseMessage, logger, structuredCloneJSON } from "@oh-my-pi/pi-utils";
@@ -30,6 +31,7 @@ import {
 	sanitizeOpenAIResponsesAssistantHistoryItemsForReplay,
 	systemPromptCacheAnchor,
 } from "../utils";
+import { ensureOpenCodeSystemPrompt } from "./inference-headers";
 import { createAbortSourceTracker } from "../utils/abort";
 import { sendsAdditionalTools } from "../utils/tool-carry";
 import { withReplaySafeStreamRetry } from "../utils/empty-completion-retry";
@@ -826,6 +828,7 @@ const streamOpenAIResponsesOnce = (
 					// The family affinity key rides only an explicit prompt-cache
 					// identity; the sessionId-derived cache-id fallback never does.
 					promptCacheAffinityKey: options?.promptCacheKey ? promptCacheSessionId : undefined,
+					cwd: options?.cwd,
 					affinitySessionId: resolveCacheAffinitySessionId(options),
 				});
 			const premiumRequestsTotal = copilotPremiumRequests;
@@ -1996,7 +1999,10 @@ export function buildParams(
 		}
 	}
 
-	const systemPrompts = normalizeSystemPrompts(context.systemPrompt);
+	const normalizedPrompts = normalizeSystemPrompts(context.systemPrompt);
+	const systemPrompts = requiresOpenCodeEnvironment(model)
+		? ensureOpenCodeSystemPrompt(normalizedPrompts, options?.cwd)
+		: normalizedPrompts;
 	let systemInstructions: string | undefined;
 	// Top-level `instructions` cannot carry a breakpoint: only leading developer items get a cache head.
 	let cacheHeadItem = -1;

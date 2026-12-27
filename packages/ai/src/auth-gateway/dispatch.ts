@@ -7,6 +7,7 @@
  * Everything credential-shaped lives here so each route drives the same
  * broker-backed rotation policy and the same usage ledger.
  */
+import { isOpenCodeProvider } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { logger } from "@oh-my-pi/pi-utils";
 import {
 	type ApiKeyResolver,
@@ -141,7 +142,29 @@ export async function resolveGatewayApiKey(
 	serviceTier?: ServiceTier,
 ): Promise<ResolvedApiKey | GatewayErrorClassification> {
 	const tier = opts.client === undefined ? serviceTier : undefined;
-	return resolveGatewayProviderKey(opts, model.provider, sessionId, peer, modelKeyOptions(model, signal, tier));
+	const resolved = await resolveGatewayProviderKey(
+		opts,
+		model.provider,
+		sessionId,
+		peer,
+		modelKeyOptions(model, signal, tier),
+	);
+	// OpenCode gateways authenticate their free lanes with the `public`
+	// credential only; a paid lane must fail here with a clear auth error
+	// instead of sending a keyless request upstream.
+	if (
+		"apiKey" in resolved &&
+		resolved.apiKey === NO_AUTH_SENTINEL &&
+		isOpenCodeProvider(model.provider) &&
+		model.cost?.input
+	) {
+		return {
+			status: 401,
+			type: "authentication_error",
+			message: `No credential available for provider ${model.provider}`,
+		};
+	}
+	return resolved;
 }
 
 /**

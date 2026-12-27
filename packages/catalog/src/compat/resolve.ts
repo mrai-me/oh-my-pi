@@ -627,6 +627,8 @@ function detectOpenAICompat(
 			facts.is("glm") && facts.revGte("4.7") && (endpoint.hosts.url.zai || endpoint.hosts.url.zhipu),
 		clampOutputToModelMax: d.isLocalOpenAICompatBackend,
 		stripImageInput: false,
+		// Present as a key so models.yml `compat` can set it; unset unless a rule assigns it.
+		requiresOpenCodeEnvironment: undefined,
 		// Present as a key so KDL `model-router #true` and models.yml `compat` can set it; unset unless assigned.
 		modelRouter: undefined,
 		rejectRootObjectUnion: false,
@@ -775,6 +777,8 @@ function resolveOpenAIResponsesPolicy(
 		toolRedefinition: undefined,
 		requiresReasoningOffJuiceInstruction: false,
 		stripImageInput: false,
+		// Present as a key so models.yml `compat` can set it; unset unless a rule assigns it.
+		requiresOpenCodeEnvironment: undefined,
 		reasoningEffortMap: {},
 		supportsReasoningParams: true,
 		supportsSamplingParams: true,
@@ -957,6 +961,8 @@ function resolveAnthropicPolicy(
 		escapeBuiltinToolNames: false,
 		injectClaudeCodeInstruction: true,
 		stripImageInput: false,
+		// Present as a key so models.yml `compat` can set it; unset unless a rule assigns it.
+		requiresOpenCodeEnvironment: undefined,
 		// Unset means "canonical Anthropic image contract"; the request builder
 		// owns those numbers. The keys must exist for a KDL rule or a
 		// user-authored `compat` block to override them.

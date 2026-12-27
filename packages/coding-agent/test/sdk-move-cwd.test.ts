@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
@@ -9,7 +9,20 @@ import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { executeAcpBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
 import { getProjectAgentDir, getProjectDir, setProjectDir } from "@oh-my-pi/pi-utils";
+import { scrubEnv } from "./helpers/env-scrub";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
+
+// `HINDSIGHT_BANK_ID` outranks every settings layer, so a machine-wide export
+// would decide which bank the rebind assertions see.
+const restoreScrubbedEnv = scrubEnv([
+	"HINDSIGHT_API_URL",
+	"HINDSIGHT_API_TOKEN",
+	"HINDSIGHT_BANK_ID",
+	"HINDSIGHT_SCOPING",
+]);
+afterAll(() => {
+	restoreScrubbedEnv();
+});
 
 describe("createAgentSession cwd after /move", () => {
 	let kit: LeanSessionKit;

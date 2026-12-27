@@ -98,6 +98,7 @@ import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-refere
 import { withThinkingCapability } from "@oh-my-pi/pi-catalog/thinking-capability";
 import { apiServesKind, type InputModality, modelKind, type ModelKind } from "@oh-my-pi/pi-catalog/types";
 import { isOfficialCodexApiUrl } from "@oh-my-pi/pi-catalog/wire/codex";
+import { isOpenCodeProvider } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { STENCIL_PROVIDER, stencilCloudOriginOverride } from "@oh-my-pi/pi-catalog/wire/stencil-cloud";
 import { getAgentDir, isBunTestRuntime, logger, wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
 import { groupModelCandidates, resolveProviderModelReference } from "../config/model-resolver";
@@ -5316,6 +5317,22 @@ export class ModelRegistry {
 	}
 
 	/**
+	 * Availability for the model listing/picker: a provider whose transport
+	 * authenticates without a resolved key (e.g. OpenCode Zen's `public` free
+	 * tier) exposes its roster from a clean store with no login at all. Startup
+	 * role resolution deliberately keeps the stricter
+	 * {@link #createProviderAvailabilityCheck} so a free roster can neither
+	 * shadow a configured selector nor force a full cache hydration.
+	 */
+	#createListingAvailabilityCheck(): (provider: string) => boolean {
+		const disabledProviders = getDisabledProviderIdsFromSettings(this.#settings);
+		const configured = this.#createProviderAvailabilityCheck();
+		return provider =>
+			!disabledProviders.has(provider) &&
+			(configured(provider) || getProviderDefinition(provider)?.allowsMissingApiKey === true);
+	}
+
+	/**
 	 * True only if the offline startup catalog cannot contain an available
 	 * native judge. An uninspected cache, opaque projection, or possible
 	 * native row needs the authoritative startup matcher instead.
@@ -5567,7 +5584,7 @@ export class ModelRegistry {
 	 */
 	getAvailableForProviders(providers: ReadonlySet<string>, kind: ModelKind | "all" = "chat"): Model<Api>[] {
 		const requested = new Set([...providers].map(provider => provider.trim().toLowerCase()).filter(Boolean));
-		const isProviderAvailable = this.#createProviderAvailabilityCheck();
+		const isProviderAvailable = this.#createListingAvailabilityCheck();
 		const full = this.#fullSnapshotForRead();
 		if (full) {
 			// Both provider checks once per provider, not per model.
@@ -5616,8 +5633,11 @@ export class ModelRegistry {
 	 * Mirrors the upstream `@mariozechner/pi-coding-agent` API surface so that
 	 * external plugins/extensions and downstream wrappers (e.g. subagent launch
 	 * paths that pre-flight auth before model resolution) can probe a model
-	 * without resolving an API key. Returns true for keyless providers as well
-	 * as providers with stored credentials. See issue #993.
+	 * without resolving an API key. Returns true for keyless providers, for
+	 * providers whose transport authenticates the selected model without a key
+	 * (OpenCode Zen's anonymous `public` free tier only), and for providers with
+	 * stored credentials.
+	 * See issue #993.
 	 *
 	 * Side-effect-free and synchronous: a command-backed key (`!cmd`) counts as
 	 * configured by its presence alone — the program is NOT executed — and OAuth
@@ -5636,6 +5656,7 @@ export class ModelRegistry {
 		return (
 			keyConfig !== undefined ||
 			this.#keylessProviders.has(model.provider) ||
+			this.#allowsMissingApiKey(model) ||
 			this.authStorage.keys.source(model.provider, { env: "aliases" }) !== undefined ||
 			this.authStorage.keys.keyless(model.provider)
 		);
@@ -5828,6 +5849,16 @@ export class ModelRegistry {
 		);
 	}
 
+	/**
+	 * Transport authenticates without a resolved key (e.g. Zen's anonymous free
+	 * tier). OpenCode gateways accept their `public` credential only on free
+	 * models, so a paid lane still needs a real key.
+	 */
+	#allowsMissingApiKey(model: Pick<Model<Api>, "provider" | "cost">): boolean {
+		if (getProviderDefinition(model.provider)?.allowsMissingApiKey !== true) return false;
+		return !isOpenCodeProvider(model.provider) || !model.cost?.input;
+	}
+
 	/** Resolve a model's request credential or the no-auth sentinel. */
 	async getApiKey(
 		model: Model<Api>,
@@ -5840,12 +5871,18 @@ export class ModelRegistry {
 		if (this.#isKeylessProvider(model.provider)) {
 			return kNoAuth;
 		}
-		return this.authStorage.keys.get(model.provider, sessionId, {
+		const apiKey = await this.authStorage.keys.get(model.provider, sessionId, {
 			baseUrl: model.baseUrl,
 			modelId: model.id,
 			accountIds: model.accountAccess && Object.keys(model.accountAccess),
 			signal: options?.signal,
 		});
+		// A keyless transport (OpenCode Zen's `public` free tier) authenticates
+		// inline, so a provider with no stored or env credential resolves the
+		// no-auth sentinel instead of failing the prompt preflight before the
+		// wire layer can inject its own credential.
+		if (apiKey === undefined && this.#allowsMissingApiKey(model)) return kNoAuth;
+		return apiKey;
 	}
 
 	/** Resolve request authentication through the historical Pi extension facade. */
@@ -5905,7 +5942,7 @@ export class ModelRegistry {
 		}
 		const model = options?.modelId ? this.find(provider, options.modelId) : undefined;
 		const accountAccess = model?.accountAccess;
-		return this.authStorage.keys.getWithCredential(provider, sessionId, {
+		const resolved = await this.authStorage.keys.getWithCredential(provider, sessionId, {
 			baseUrl: options?.baseUrl,
 			modelId: options?.modelId,
 			accountIds: accountAccess && Object.keys(accountAccess),
@@ -5916,6 +5953,14 @@ export class ModelRegistry {
 			rejectedAccessToken: options?.rejectedAccessToken,
 			signal: options?.signal,
 		});
+		// A provider-scoped call without a model cannot tell a free lane from a
+		// paid one, so it keeps the provider-level answer; model-aware callers
+		// (resolver(model), the judge and hint compressors) get the free-tier gate.
+		const allowsMissing = options?.modelId
+			? model !== undefined && this.#allowsMissingApiKey(model)
+			: getProviderDefinition(provider)?.allowsMissingApiKey === true;
+		if (resolved === undefined && allowsMissing) return { apiKey: kNoAuth };
+		return resolved;
 	}
 
 	/**

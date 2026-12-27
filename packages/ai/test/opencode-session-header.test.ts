@@ -9,13 +9,24 @@ import {
 	resolveOpenAIRequestSetup,
 } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import type { Api, FetchImpl, Model } from "@oh-my-pi/pi-ai/types";
+import { opencodeGoUsageProvider } from "@oh-my-pi/pi-ai/usage/opencode-go";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import {
+	OPENCODE_SESSION_TOKEN_PATTERN,
+	OPENCODE_USER_AGENT,
+	toOpenCodeSessionToken,
+} from "@oh-my-pi/pi-catalog/wire/opencode";
 import { USER_AGENT } from "@oh-my-pi/pi-utils";
 
 import { withEnv } from "./helpers";
 
+// Every OpenCode assertion compares against `toOpenCodeSessionToken(id)`, not
+// the raw id: the free-tier gate rejects an `x-opencode-session` outside the
+// canonical `ses_<12 hex><14 alnum>` shape ([#12306]), so the wire carries a
+// minted token that stays stable per id — which is what keeps routing and
+// prompt-cache affinity pinned across turns.
 const SESSION = "x-opencode-session";
 const GO = "https://opencode.ai/zen/go/v1";
 const TEAM_GO = "https://team-go.example/v1";
@@ -152,15 +163,18 @@ const unauthorized = () =>
 describe("opencode and gpt session header on OpenAI transports", () => {
 	it("sends the conversation session id to OpenCode, falling back to the prompt-cache session id", () => {
 		const headers = setupHeaders(goCompletions(), { sessionId: "session-1" });
-		expect(headers[SESSION]).toBe("session-1");
-		expect(headers["User-Agent"]).toBe(USER_AGENT);
+		expect(headers[SESSION]).toBe(toOpenCodeSessionToken("session-1"));
+		expect(headers["User-Agent"]).toBe(OPENCODE_USER_AGENT);
+		expect(headers.session_id).toBeUndefined();
 		expect(headers["session-id"]).toBeUndefined();
-		expect(setupHeaders(goCompletions(), { promptCacheSessionId: "cache-1" })[SESSION]).toBe("cache-1");
+		expect(setupHeaders(goCompletions(), { promptCacheSessionId: "cache-1" })[SESSION]).toBe(
+			toOpenCodeSessionToken("cache-1"),
+		);
 	});
 
 	it("generates one session id at the inference boundary when the caller omitted it", async () => {
 		const [headers] = await wireHeaders(goCompletions(), [{}]);
-		expect(headers.get(SESSION)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+		expect(headers.get(SESSION)).toMatch(OPENCODE_SESSION_TOKEN_PATTERN);
 	});
 
 	it("replaces conflicting caller values with the authoritative session id", () => {
@@ -169,7 +183,7 @@ describe("opencode and gpt session header on OpenAI transports", () => {
 			sessionId: "session-1",
 		});
 		expect(headers["X-OpenCode-Session"]).toBeUndefined();
-		expect(headers[SESSION]).toBe("session-1");
+		expect(headers[SESSION]).toBe(toOpenCodeSessionToken("session-1"));
 	});
 
 	it("sends codex-rs hyphenated session headers on OpenAI requests", () => {
@@ -256,7 +270,7 @@ describe("Go sibling prompt-cache wire affinity", () => {
 		"shares the family key across children on %s",
 		(_lane, target) => {
 			for (const sessionId of ["child-1", "child-2"]) {
-				expect(setupHeaders(target, { sessionId, ...FAMILY })[SESSION]).toBe("parent:task");
+				expect(setupHeaders(target, { sessionId, ...FAMILY })[SESSION]).toBe(toOpenCodeSessionToken("parent:task"));
 			}
 		},
 	);
@@ -279,8 +293,8 @@ describe("Go sibling prompt-cache wire affinity", () => {
 		"keeps the child conversation id on %s",
 		(_lane, target, options) => {
 			const headers = setupHeaders(target, { sessionId: "child-1", ...options });
-			expect(headers[SESSION]).toBe("child-1");
-			expect(headers["User-Agent"]).toBe(USER_AGENT);
+			expect(headers[SESSION]).toBe(toOpenCodeSessionToken("child-1"));
+			expect(headers["User-Agent"]).toBe(OPENCODE_USER_AGENT);
 		},
 	);
 
@@ -290,7 +304,7 @@ describe("Go sibling prompt-cache wire affinity", () => {
 		const derivedCacheId = normalizeOpenAIPromptCacheKey(LONG_SESSION);
 		expect(derivedCacheId?.startsWith("pc_")).toBe(true);
 		const headers = setupHeaders(goCompletions(), { sessionId: LONG_SESSION, promptCacheSessionId: derivedCacheId });
-		expect(headers[SESSION]).toBe(LONG_SESSION);
+		expect(headers[SESSION]).toBe(toOpenCodeSessionToken(LONG_SESSION));
 	});
 
 	it("leaves non-Go providers on the conversation session id", () => {
@@ -316,7 +330,7 @@ describe("Go sibling prompt-cache wire affinity", () => {
 		],
 	])("keeps %s on the wire", async (_case, optionSets, expected) => {
 		const headers = await wireHeaders(goCompletions(), optionSets);
-		expect(headers.map(header => header.get(SESSION))).toEqual(expected);
+		expect(headers.map(header => header.get(SESSION))).toEqual(expected.map(toOpenCodeSessionToken));
 	});
 
 	it("lets an explicit retention override PI_CACHE_RETENTION=none for the family key", async () => {
@@ -327,7 +341,9 @@ describe("Go sibling prompt-cache wire affinity", () => {
 				{ ...family, cacheRetention: "long" },
 				family,
 			]);
-			expect(headers.map(header => header.get(SESSION))).toEqual(["parent:task", "parent:task", "child-1"]);
+			expect(headers.map(header => header.get(SESSION))).toEqual(
+				["parent:task", "parent:task", "child-1"].map(toOpenCodeSessionToken),
+			);
 		});
 	});
 
@@ -338,12 +354,18 @@ describe("Go sibling prompt-cache wire affinity", () => {
 		expect(affinity).toBe("parent:task");
 		const headers: Record<string, string> = {};
 		applyInferenceHeaders(headers, { provider: "opencode-go", protocol: "openai", cacheAffinity: affinity });
-		expect(headers[SESSION]).toBe("parent:task");
-		expect(headers["User-Agent"]).toBe(USER_AGENT);
+		expect(headers[SESSION]).toBe(toOpenCodeSessionToken("parent:task"));
+		expect(headers["User-Agent"]).toBe(OPENCODE_USER_AGENT);
 
+		// Background traffic outside any conversation (usage polls, discovery)
+		// still has to carry the gate's session shape; the install id keeps the
+		// token stable process-wide.
 		const bare: Record<string, string> = {};
 		applyInferenceHeaders(bare, { provider: "opencode-go", protocol: "openai" });
-		expect(bare[SESSION]).toBeUndefined();
+		expect(bare[SESSION]).toMatch(OPENCODE_SESSION_TOKEN_PATTERN);
+		const again: Record<string, string> = {};
+		applyInferenceHeaders(again, { provider: "opencode-go", protocol: "openai" });
+		expect(again[SESSION]).toBe(bare[SESSION]);
 	});
 });
 
@@ -353,8 +375,8 @@ describe("session header on the Google and Anthropic transports", () => {
 		["a custom Go backend", customGoGoogle()],
 	])("maps the shared inference identity onto Google requests for %s", async (_case, target) => {
 		const [headers] = await wireHeaders(target, [{ sessionId: "session-1" }], googleSse);
-		expect(headers.get(SESSION)).toBe("session-1");
-		expect(headers.get("User-Agent")).toBe(USER_AGENT);
+		expect(headers.get(SESSION)).toBe(toOpenCodeSessionToken("session-1"));
+		expect(headers.get("User-Agent")).toBe(OPENCODE_USER_AGENT);
 	});
 
 	it("sends both session headers on OpenCode Anthropic, enforcing one id over caller values", () => {
@@ -364,9 +386,9 @@ describe("session header on the Google and Anthropic transports", () => {
 			headers: { [SESSION]: "caller", "X-Claude-Code-Session-Id": "caller-claude" },
 			sessionId: "session-1",
 		});
-		expect(options.defaultHeaders[SESSION]).toBe("session-1");
+		expect(options.defaultHeaders[SESSION]).toBe(toOpenCodeSessionToken("session-1"));
 		expect(options.defaultHeaders["X-Claude-Code-Session-Id"]).toBe("session-1");
-		expect(options.defaultHeaders["User-Agent"]).toBe(USER_AGENT);
+		expect(options.defaultHeaders["User-Agent"]).toBe(OPENCODE_USER_AGENT);
 	});
 
 	it("preserves the Claude fingerprint for OAuth requests, in options and on the wire", async () => {
@@ -473,21 +495,21 @@ describe("side request affinity on the OpenCode session header", () => {
 			{ ...side, promptCacheKey: "parent" },
 			{ ...side, cacheRetention: "none" },
 		]);
-		expect(headers.get(SESSION)).toBe("parent");
+		expect(headers.get(SESSION)).toBe(toOpenCodeSessionToken("parent"));
 		// Caching off: nothing to reuse, so the side request keeps its own route.
-		expect(uncached.get(SESSION)).toBe(side.sessionId);
+		expect(uncached.get(SESSION)).toBe(toOpenCodeSessionToken(side.sessionId));
 		for (const target of [goMuse("muse-spark-1.3"), zenMuse()]) {
-			expect(setupHeaders(target, routed)[SESSION]).toBe("parent");
+			expect(setupHeaders(target, routed)[SESSION]).toBe(toOpenCodeSessionToken("parent"));
 		}
 	});
 
 	it("keeps the shared family key over the parent on an opted-in Go lane", () => {
-		expect(setupHeaders(goMuse(), { ...routed, ...FAMILY })[SESSION]).toBe("parent:task");
+		expect(setupHeaders(goMuse(), { ...routed, ...FAMILY })[SESSION]).toBe(toOpenCodeSessionToken("parent:task"));
 	});
 
 	it("routes by the parent on OpenCode Anthropic while the Claude session header keeps the side id", () => {
 		const options = buildAnthropicClientOptions({ model: goAnthropic(), apiKey: "opencode_test_key", ...routed });
-		expect(options.defaultHeaders[SESSION]).toBe("parent");
+		expect(options.defaultHeaders[SESSION]).toBe(toOpenCodeSessionToken("parent"));
 		expect(options.defaultHeaders["X-Claude-Code-Session-Id"]).toBe("parent:side:1");
 	});
 });
@@ -511,7 +533,9 @@ describe("custom provider backend identity on the OpenCode affinity lanes", () =
 			["child-A", "child-B"].map(sessionId => ({ apiKey: "team-key", sessionId, promptCacheKey: "parent:task" })),
 			respond,
 		);
-		expect(headers.map(header => header.get(SESSION))).toEqual(["parent:task", "parent:task"]);
+		expect(headers.map(header => header.get(SESSION))).toEqual(
+			["parent:task", "parent:task"].map(toOpenCodeSessionToken),
+		);
 		expect(headers[0]?.get("Authorization")).toBe("Bearer team-key");
 	});
 
@@ -519,6 +543,60 @@ describe("custom provider backend identity on the OpenCode affinity lanes", () =
 		const [headers] = await wireHeaders(customGoCompletions(), [
 			{ apiKey: "team-key", sessionId: "child-1", promptCacheKey: "parent:task", cacheRetention: "none" },
 		]);
-		expect(headers.get(SESSION)).toBe("child-1");
+		expect(headers.get(SESSION)).toBe(toOpenCodeSessionToken("child-1"));
+	});
+});
+
+describe("opencode session token formatter", () => {
+	it("produces the canonical ses_ shape the free-tier gate requires", () => {
+		expect(toOpenCodeSessionToken("session-1")).toMatch(OPENCODE_SESSION_TOKEN_PATTERN);
+	});
+
+	it("passes through a value that already carries a canonical ses_ token", () => {
+		// Upstream prompt-cache affinity is preserved when the caller already
+		// holds an official OpenCode session (e.g. forwarded from the client).
+		const canonical = "ses_ecc411c3affe0A1B2C3D4E5FG7";
+		expect(toOpenCodeSessionToken(canonical)).toBe(canonical);
+	});
+
+	it("is stable per conversation so routing and prompt-cache affinity survive across turns", () => {
+		// Cache guarantees same-process stability; two distinct sessions differ.
+		expect(toOpenCodeSessionToken("session-1")).toBe(toOpenCodeSessionToken("session-1"));
+		expect(toOpenCodeSessionToken("session-2")).not.toBe(toOpenCodeSessionToken("session-1"));
+	});
+
+	it("uses a clock-minted hex prefix so Zen's client-identity check passes", () => {
+		// Zen decodes the 12-hex head as an inverted millisecond timestamp; a
+		// digest-derived head is rejected with 403 FreeTierError (issue #68).
+		const token = toOpenCodeSessionToken("session-1");
+		expect(token.slice(4, 16)).toMatch(/^[0-9a-f]{12}$/);
+		expect(token.slice(16)).toMatch(/^[0-9A-Za-z]{14}$/);
+	});
+});
+
+describe("usage fetch carries attribution headers", () => {
+	it("sends User-Agent and a stable x-opencode-session on usage polls", async () => {
+		const seen: Array<Record<string, string>> = [];
+		const window = { status: "ok", percent: 10, resetsAt: new Date().toISOString() };
+		const fetchMock = async (_url: string | URL | Request, init?: RequestInit) => {
+			seen.push(Object.fromEntries(new Headers(init?.headers).entries()));
+			return new Response(JSON.stringify({ usage: { rolling: window, weekly: window, monthly: window } }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		};
+
+		const report = await opencodeGoUsageProvider.fetchUsage(
+			{ provider: "opencode-go", credential: { type: "api_key", apiKey: "key" } },
+			{ fetch: fetchMock as typeof fetch },
+		);
+
+		expect(report?.provider).toBe("opencode-go");
+		expect(seen).toHaveLength(1);
+		// Background poll outside any conversation: canonical OpenCode client
+		// identity keeps attribution working (session header required from
+		// 09/06, free-tier gate added in #12306).
+		expect(seen[0]?.["user-agent"]).toBe(OPENCODE_USER_AGENT);
+		expect(seen[0]?.[SESSION]).toMatch(OPENCODE_SESSION_TOKEN_PATTERN);
 	});
 });

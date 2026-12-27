@@ -7,6 +7,7 @@ import { resolveWireModelId } from "@oh-my-pi/pi-catalog/model-thinking";
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import type { ResolvedOpenAICompat } from "@oh-my-pi/pi-catalog/types";
 import { clinePassClientHeaders } from "@oh-my-pi/pi-catalog/wire/cline-pass";
+import { requiresOpenCodeEnvironment } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { $env, isRecord, logger, parseStreamingJsonThrottled } from "@oh-my-pi/pi-utils";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import { renderDemotedThinking } from "../dialect/demotion";
@@ -181,6 +182,7 @@ import {
 	sendsVideoInputOnWire,
 } from "./vision-guard";
 import { applyFinalizeResult, createInitialAssistantMessage, failStream, finishStream } from "./assistant-stream";
+import { ensureOpenCodeSystemPrompt } from "./inference-headers";
 
 export { applyOpenRouterRoutingVariant } from "./openai-shared";
 
@@ -1077,6 +1079,7 @@ const streamOpenAICompletionsOnce = (
 				// The family affinity key rides only an explicit prompt-cache
 				// identity; the sessionId-derived cache-id fallback never does.
 				options?.promptCacheKey ? promptCacheSessionId : undefined,
+				options?.cwd,
 				resolveCacheAffinitySessionId(options),
 				options?.serviceTier,
 			);
@@ -2303,6 +2306,7 @@ function createRequestSetup(
 	promptCacheSessionId?: string,
 	sessionId?: string,
 	promptCacheAffinityKey?: string,
+	cwd?: string,
 	affinitySessionId?: string,
 	serviceTier?: ServiceTier,
 ): OpenAIRequestSetup & { baseUrl: string } {
@@ -2316,6 +2320,7 @@ function createRequestSetup(
 		promptCacheSessionId,
 		sessionId,
 		promptCacheAffinityKey,
+		cwd,
 		affinitySessionId,
 		messages: context.messages,
 		defaultBaseUrl: "https://api.openai.com/v1",
@@ -2633,7 +2638,7 @@ function buildParams(
 				.filter((tool): tool is Extract<ChatCompletionTool, { type: "function" }> => tool.type === "function")
 				.map(tool => tool.function)
 		: [];
-	const messages = convertMessages(model, context, compat, emittedTools);
+	const messages = convertMessages(model, context, compat, options?.cwd, emittedTools);
 	maybeAddAnthropicCacheControl(compat, messages);
 	params.messages = messages;
 	const outputToken = resolveOpenAIOutputTokenParam({
@@ -2889,6 +2894,7 @@ export function convertMessages(
 	model: Model<"openai-completions">,
 	context: Context,
 	compat: ResolvedOpenAICompat,
+	cwd?: string,
 	declaredTools: readonly Pick<Tool, "name">[] | undefined = context.tools,
 ): ChatCompletionMessageParam[] {
 	const params: ChatCompletionMessageParam[] = [];
@@ -2952,7 +2958,10 @@ export function convertMessages(
 		return generateFallbackToolCallId(seed);
 	};
 
-	const systemPrompts = normalizeSystemPrompts(context.systemPrompt);
+	const normalizedPrompts = normalizeSystemPrompts(context.systemPrompt);
+	const systemPrompts = requiresOpenCodeEnvironment(model)
+		? ensureOpenCodeSystemPrompt(normalizedPrompts, cwd)
+		: normalizedPrompts;
 	if (systemPrompts.length > 0) {
 		const useDeveloperRole = model.reasoning && compat.supportsDeveloperRole;
 		const role = useDeveloperRole ? "developer" : "system";

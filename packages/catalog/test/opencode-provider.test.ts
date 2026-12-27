@@ -17,7 +17,12 @@ import {
 	opencodeZenModelManagerOptions,
 } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
 import type { Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { type FetchImpl, USER_AGENT } from "@oh-my-pi/pi-utils";
+import {
+	OPENCODE_SESSION_TOKEN_PATTERN,
+	OPENCODE_USER_AGENT,
+	toOpenCodeProjectId,
+} from "@oh-my-pi/pi-catalog/wire/opencode";
+import type { FetchImpl } from "@oh-my-pi/pi-utils";
 import { mergePreviousSnapshotModels } from "../scripts/generate-models";
 import { modelSpec, withTempDir } from "./helpers/tcatalog2";
 
@@ -818,7 +823,8 @@ describe("OpenCode provider discovery", () => {
 	});
 
 	test("sends attribution headers on live gateway discovery", async () => {
-		// The gateway requires x-opencode-session from 09/06; without omp's UA the request arrives as "Bun fetch".
+		// The gateway requires x-opencode-session from 09/06 and gates the free
+		// tier on client identity: opencode/* UA + ses_-shaped session header.
 		for (const make of Object.values(GATEWAYS)) {
 			const seen: Headers[] = [];
 			await make({
@@ -829,8 +835,13 @@ describe("OpenCode provider discovery", () => {
 				},
 			}).fetchDynamicModels?.();
 			expect(seen).toHaveLength(1);
-			expect(seen[0].get("user-agent")).toBe(USER_AGENT);
-			expect(seen[0].get("x-opencode-session")?.length).toBeGreaterThan(0);
+			expect(seen[0]?.get("user-agent")).toBe(OPENCODE_USER_AGENT);
+			expect(seen[0]?.get("x-opencode-client")).toBe("cli");
+			expect(seen[0]?.get("x-opencode-session")).toMatch(OPENCODE_SESSION_TOKEN_PATTERN);
+			for (const name of ["x-opencode-session-id", "x-session-affinity", "x-session-id"]) {
+				expect(seen[0]?.get(name)).toBe(seen[0]?.get("x-opencode-session"));
+			}
+			expect(seen[0]?.get("x-opencode-project")).toBe(toOpenCodeProjectId());
 		}
 	});
 

@@ -1,8 +1,9 @@
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
+import { isOpenCodeProvider } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { stencilCloudTunnelUrl } from "@oh-my-pi/pi-catalog/wire/stencil-cloud";
 import { resolveExtraCa, withExtraCaInit } from "@oh-my-pi/pi-utils";
 import type * as CoworkFetchModule from "../providers/cowork-fetch";
-import { withInferenceUserAgent } from "../providers/inference-headers";
+import { withInferenceUserAgent, withoutSdkTelemetryHeaders } from "../providers/inference-headers";
 import { piNativeTunnelUrl } from "../providers/pi-native-client";
 
 // Lazy loader: keeps cowork-fetch (node:https, internal:http, node:tls, node:zlib)
@@ -103,6 +104,9 @@ export function transportFetch(
 			recordDispatchOrigin(model, input);
 		}
 		init = withInferenceUserAgent(input, init);
+		// OpenCode gateways read the client identity, and an `x-stainless-*`
+		// header names a language SDK that did not author the request.
+		if (isOpenCodeProvider(model.providerType ?? model.provider)) init = withoutSdkTelemetryHeaders(init);
 		const extraCa = resolveExtraCa();
 		if (extraCa) init = withExtraCaInit(init, extraCa);
 		if (proxyUrl || proxyFallback) init = withProxyInit(input, init, proxyUrl, proxyFallback);

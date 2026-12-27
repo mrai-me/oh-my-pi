@@ -1,3 +1,6 @@
+import { onnxRuntimeSupportsBlockQuantization } from "@oh-my-pi/pi-utils";
+import { resolveLocalModelDtype, type TinyModelDtype } from "./dtype";
+
 /** Local model the `tiny-models` CLI downloads when none is named. */
 export const DEFAULT_TINY_TITLE_LOCAL_MODEL_KEY = "lfm2.5-230m";
 
@@ -134,3 +137,48 @@ export const TINY_LOCAL_MODELS = [
 	...TINY_TITLE_LOCAL_MODELS,
 	...TINY_MEMORY_LOCAL_MODELS,
 ] as const satisfies readonly TinyTitleLocalModelSpec[];
+
+/**
+ * Why a host pinned to onnxruntime-node 1.21.0 cannot run any weight encoding
+ * the shipped tiny-text repos publish. Verified on macOS 12 / darwin-x64
+ * against Falcon-H1-Tiny-90M with the runtime omp installs there:
+ *
+ * - `q4`/`q8` fail on `GatherBlockQuantized` (`Unrecognized attribute: bits`):
+ *   1.21 predates block-quantized weights (onnxruntime 1.23+).
+ * - `fp16` and `fp32` fail on the same `GroupQueryAttention` node
+ *   ("This is an invalid model") - 1.21's CPU provider rejects this graph at
+ *   every dtype, so downcasting is not an escape hatch.
+ *
+ * Loading one is worse than useless: onnxruntime raises through N-API and Bun
+ * turns the unhandled C++ exception into a process abort, taking the worker
+ * with it. Hence the refusal happens before any download or runtime load.
+ */
+export const LEGACY_ONNX_TEXT_REASON =
+	"the pinned onnxruntime-node 1.21.0 cannot run this export on darwin/x64: the q4/q8 graphs need GatherBlockQuantized " +
+	"(onnxruntime 1.23+), and every other dtype fails on the GroupQueryAttention node its CPU provider rejects; " +
+	"use an online model for this role";
+
+/** How a local text model loads on this host: the dtype, plus why it cannot load at all. */
+export interface TinyTextOnnxPlan {
+	dtype: TinyModelDtype;
+	/** Set when no export this host can run is available; the worker refuses before downloading. */
+	unsupportedReason?: string;
+}
+
+/**
+ * Resolve the ONNX load parameters for a local text model. A spec-level
+ * `onnxUnsupportedReason` (an export the runtime refuses whatever the host)
+ * wins over the host-level limit; on a host whose runtime predates
+ * block-quantized weights every export this family ships is unloadable, so no
+ * dtype override rescues it either.
+ */
+export function planTinyTextOnnxLoad(
+	spec: Pick<TinyTitleLocalModelSpec, "dtype" | "onnxUnsupportedReason">,
+	override: TinyModelDtype | undefined,
+	supportsBlockQuantization = onnxRuntimeSupportsBlockQuantization(),
+): TinyTextOnnxPlan {
+	const dtype = resolveLocalModelDtype(override, spec.dtype, supportsBlockQuantization);
+	if (spec.onnxUnsupportedReason) return { dtype, unsupportedReason: spec.onnxUnsupportedReason };
+	if (supportsBlockQuantization) return { dtype };
+	return { dtype, unsupportedReason: LEGACY_ONNX_TEXT_REASON };
+}

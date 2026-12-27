@@ -15,3 +15,7 @@ it.each([
 it("rejects a blank OpenCode key", async () => {
 	await expect(loginAttempt("opencode-go", "   ").login()).rejects.toThrow("API key is required");
 });
+
+it("falls back to the public key on an empty OpenCode Zen prompt", async () => {
+	expect(await loginAttempt("opencode-zen", "").login()).toBe("public");
+});

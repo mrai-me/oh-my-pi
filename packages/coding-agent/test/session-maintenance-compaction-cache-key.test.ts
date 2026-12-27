@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { Agent } from "@oh-my-pi/pi-agent-core";
 import { normalizeOpenAIPromptCacheKey } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
+import { toOpenCodeSessionToken } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
@@ -134,8 +135,8 @@ describe("session-maintenance V2 compaction cache-key provenance", () => {
 		if (family) await session.sessionManager.setTaskPromptCacheKey(FAMILY_CACHE_KEY);
 		await compactVia(mode);
 		// Without a family key the raw child id stays on the header while the body keeps its normalized id.
-		if (family) expectWire(FAMILY_WIRE_KEY, FAMILY_WIRE_KEY);
-		else expectWire(RAW_SESSION_ID, RAW_WIRE_KEY);
+		if (family) expectWire(toOpenCodeSessionToken(FAMILY_WIRE_KEY), FAMILY_WIRE_KEY);
+		else expectWire(toOpenCodeSessionToken(RAW_SESSION_ID), RAW_WIRE_KEY);
 	});
 
 	it("gates the remote compaction key on the override target, not the unopted active model", async () => {
@@ -147,6 +148,8 @@ describe("session-maintenance V2 compaction cache-key provenance", () => {
 		await session.sessionManager.setTaskPromptCacheKey(FAMILY_CACHE_KEY);
 		expect(session.getPromptCacheKeyForModel(goModel)).toBeUndefined();
 		await compactVia("manual");
-		expectWire(FAMILY_WIRE_KEY, FAMILY_WIRE_KEY);
+		// The Go affinity lane rides the normalized wire key, so the minted
+		// header token derives from it.
+		expectWire(toOpenCodeSessionToken(FAMILY_WIRE_KEY), FAMILY_WIRE_KEY);
 	});
 });

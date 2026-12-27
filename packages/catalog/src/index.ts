@@ -18,3 +18,4 @@ export * from "./wire/coreweave";
 export * from "./wire/github-copilot";
 export * from "./wire/image-fetchers";
 export * from "./wire/kiro";
+export * from "./wire/opencode";

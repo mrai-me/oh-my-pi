@@ -706,6 +706,8 @@ export interface OpenAICompat {
 	clampOutputToModelMax?: boolean;
 	/** Strip image inputs before encoding (text-only serving of a multimodal id). */
 	stripImageInput?: boolean;
+	/** Whether the gateway requires an `<env>` working directory block in the system prompt. */
+	requiresOpenCodeEnvironment?: boolean;
 	/** Server-side router: the response `model` names the model that served the turn. Default: false. */
 	modelRouter?: boolean;
 }
@@ -932,6 +934,8 @@ export interface AnthropicCompat {
 	injectClaudeCodeInstruction?: boolean;
 	/** Strip image inputs before encoding (text-only serving of a multimodal id). */
 	stripImageInput?: boolean;
+	/** Whether the gateway requires an `<env>` working directory block in the system prompt. */
+	requiresOpenCodeEnvironment?: boolean;
 	/**
 	 * Largest width or height a single image block may carry. The canonical
 	 * Anthropic API rejects anything larger with `At least one of the image
@@ -1186,6 +1190,8 @@ export interface ResolvedOpenAISharedCompat {
 	toolSchemaFlavor?: OpenAICompat["toolSchemaFlavor"];
 	/** Strip image inputs before encoding (text-only serving of a multimodal id). */
 	stripImageInput: boolean;
+	/** Whether the gateway requires an `<env>` working directory block in the system prompt. */
+	requiresOpenCodeEnvironment?: boolean;
 	/** Flatten/reject leftover root `anyOf`/`oneOf` unions in strict tool schemas (xAI's function-calling validator 400s on them). */
 	rejectRootObjectUnion: boolean;
 	/** Retry without strict tools when the host rejects a strict grammar as too large (OpenRouter-Anthropic compiled-grammar overflow). */
@@ -1271,6 +1277,7 @@ export type ResolvedOpenAICompat = ResolvedOpenAISharedCompat &
 			| "supportsSteering"
 			| "uncachedInstructions"
 			| "stripImageInput"
+			| "requiresOpenCodeEnvironment"
 			| "modelRouter"
 			| "whenThinking"
 		>
@@ -1417,6 +1424,7 @@ export type ResolvedAnthropicCompat = Required<
 		| "additiveSessionHeader"
 		| "maxImageDimension"
 		| "maxImagePayloadBytes"
+		| "requiresOpenCodeEnvironment"
 		| "supportsNoneToolChoice"
 	>
 > & {
@@ -1428,6 +1436,7 @@ export type ResolvedAnthropicCompat = Required<
 	stripThinkingHistory?: AnthropicCompat["stripThinkingHistory"];
 	/** Fast-mode SKU; undefined behaves as false. */
 	fastMode?: AnthropicCompat["fastMode"];
+	requiresOpenCodeEnvironment?: boolean;
 	/** Additive host session header; undefined sends none. */
 	additiveSessionHeader?: AnthropicCompat["additiveSessionHeader"];
 	/** Opt-out when an Anthropic endpoint ignores `tool_choice: { type: "none" }`; undefined honors `none`. */

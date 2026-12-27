@@ -364,6 +364,11 @@ behavior {
 	// (opencode.ai/docs/zen/#endpoints, #22339), and GPT-6 Astra are served
 	// only at /responses (#10610, #12030). The Muse prefixes cover gateway-first
 	// revisions; exact ids stay as cache-migration identity.
+	// Zen's paid SKUs need an OpenCode Go subscription: the keyless contributor
+	// credential (`Bearer public`) can only call the free tier, so the anonymous
+	// picker lists exactly what that credential can run. A configured account key
+	// may hold paid entitlements and keeps the full roster.
+	include-models provider="opencode-zen" glob="*-free" exact="big-pickle"
 	api-routes provider="opencode-zen" {
 		// Paid Argon, Carbon, and Hydrogen are served only on Zen's native Google endpoint (#15977).
 		route "google-generative-ai" exact="gemini-4-argon" exact="gemini-4-carbon" exact="gemini-4-hydrogen"

@@ -212,6 +212,13 @@ describe("AgentSession auto-prewalk", () => {
 			credentialed.includes(provider) ? source(provider, sourceOptions) : undefined,
 		);
 		const modelRegistry = new ModelRegistry(authStorage, path.join(tempDir.path(), "models.yml"));
+		// The keyless OpenCode Zen free roster is available with no credential, so its
+		// free native judge stands in where a test expects none. Scope availability to
+		// the credentials set above, matching the comment on `credentialed`.
+		const available = modelRegistry.getAvailable.bind(modelRegistry);
+		vi.spyOn(modelRegistry, "getAvailable").mockImplementation(kind =>
+			available(kind).filter(model => credentialed.includes(model.providerType ?? model.provider)),
+		);
 		const settings = Settings.isolated({
 			"compaction.enabled": false,
 			"prewalk.enabled": false,

@@ -42,3 +42,13 @@ it("rejects the switch synchronously when no credential is configured, without c
 	expect(session.model?.id).toBe(sonnet().id);
 	expect(getApiKey).not.toHaveBeenCalled();
 });
+
+it("temporary switch to a keyless transport model needs no stored credential", async () => {
+	const keyless = getBundledModel("opencode-zen", "qwen4-max-free");
+	if (!keyless) throw new Error("Expected opencode-zen/qwen4-max-free to exist");
+	const { session, getApiKey } = setup();
+	await session.setModelTemporary(keyless);
+	expect(session.model?.provider).toBe("opencode-zen");
+	expect(session.model?.id).toBe(keyless.id);
+	expect(getApiKey).not.toHaveBeenCalled();
+});

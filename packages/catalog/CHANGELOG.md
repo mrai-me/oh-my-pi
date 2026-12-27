@@ -615,6 +615,13 @@
 
 ### Added
 
+- OpenCode Zen lists only the free tier in the model picker: `include-models` is a new roster allow-list in the runtime behavior rules, and Zen's paid SKUs — unreachable with the contributor `Bearer public` credential — are hidden along with every id the gateway no longer serves
+
+### Fixed
+
+- OpenCode Zen free models no longer answer `429 FreeUsageLimitError` when a cached model row carries a stale `requiresOpenCodeEnvironment: false` — only a baked `true` short-circuits, so the rule tree re-gates the request and ships the `<env>` block
+- OpenCode Zen free models are now usable with no login or API key, matching the anonymous `public` free tier of the upstream opencode CLI (`allows-missing-api-key` + `allow-unauthenticated` in the auth/provider rules)
+- OpenCode discovery requests and the exported wire identity now match the 2.2.7 client: `opencode/latest/2.2.7/cli` User-Agent, `x-opencode-client`, four session-header spellings, and the `x-opencode-project` worktree identity
 - Added Kiro to the model catalog with automatic discovery of every model available to the signed-in Kiro account ([#18955](https://github.com/can1357/oh-my-pi/pull/18955) by [@Xytronix](https://github.com/Xytronix), based on [#14215](https://github.com/can1357/oh-my-pi/pull/14215) by [@ajdiyassin](https://github.com/ajdiyassin))
 - Added Factory Droid's Claude Fable 5.2, Gemini 4 Carbon (with its launch credit promotion, half the input rate until 2026-12-01) and Kimi K3.1 Pro, each listed once the account's feature flag enables it, and GPT Image 2.6 and GPT Image 2.6 Flare ahead of GPT Image 2.5 in the `image` role's Factory defaults ([#19191](https://github.com/can1357/oh-my-pi/pull/19191) by [@will-bogusz](https://github.com/will-bogusz))
 - Added `writeModelCacheAsync()` and `forEachInSlices()`: model refreshes now build and cache discovered models in slices that yield to the event loop; `writeModelCache()` returns its outcome and no longer rewrites a provider whose rows are unchanged
@@ -974,6 +981,7 @@
 - Fixed OpenCode Go `gemini-4-argon` requests failing with an unsupported protocol; discovered models now use native Gemini routing and low, medium, or high thinking ([#17031](https://github.com/can1357/oh-my-pi/issues/17031))
 - Fixed DeepSeek V4 Pro cost estimates using Flash rates after September 14 despite Pro billing remaining unchanged ([#16875](https://github.com/can1357/oh-my-pi/issues/16875)).
 - Anthropic refusal fallbacks from Claude Opus 5.5, Opus 5 and Sonnet 5.5 to their documented target models (Opus 4.8 and Opus 5, Opus 4.8, and Sonnet 5) now redeem fallback credit: the retry is no longer billed as a full cache write, and it is no longer skipped when the conversation holds signed thinking ([#17034](https://github.com/can1357/oh-my-pi/pull/17034) by [@sjawhar](https://github.com/sjawhar))
+- Fixed OpenCode Zen free models rejecting requests by adding `requires-opencode-environment` wire compat ([#17075](https://github.com/can1357/oh-my-pi/pull/17075) by [@Naster17](https://github.com/Naster17))
 - Fixed Step 5 Preview reasoning choices on OpenCode Go and Zen to offer only low, medium, and high ([#14987](https://github.com/can1357/oh-my-pi/issues/14987), [#16669](https://github.com/can1357/oh-my-pi/pull/16669) by [@SheetHappiness](https://github.com/SheetHappiness))
 - Fixed GPT-6 Sol/Luna API and MiniMax-M3 long-context usage estimates above their published input thresholds ([#16711](https://github.com/can1357/oh-my-pi/issues/16711))
 - Fixed Xiaomi Token Plan login and default model selection after the V2.5 retirement by using MiMo V2.6 Flash ([#16727](https://github.com/can1357/oh-my-pi/pull/16727) by [@LiPu-jpg](https://github.com/LiPu-jpg))
@@ -1102,6 +1110,7 @@
 - Fixed `xai-oauth` Grok 4.20 models (`grok-4.20-0309-reasoning`, `-non-reasoning`, `grok-4.20-multi-agent-0309`) advertising a 2M context window when the SuperGrok API rejects prompts over 1M; auto-compaction and context usage now work from the 1M window ([#15443](https://github.com/can1357/oh-my-pi/pull/15443) by [@will-bogusz](https://github.com/will-bogusz))
 - Fixed trailing-dot `localhost.` and `*.local.` custom endpoints losing local-backend compatibility settings ([#15798](https://github.com/can1357/oh-my-pi/issues/15798)).
 
+- Fixed `withOpenCodeGateTools`: raised the gate threshold from 2 to 5 and pad with all missing tool names so advisor requests (carrying only `advise`) now include the full five-name roster the gateway requires.
 ## [18.11.0] - 2026-10-14
 
 ### Added
@@ -1547,6 +1556,18 @@
 
 ### Added
 
+- Added `buildDiscoveredModel` helper for custom providers
+- Added support for glob-based patterns in identity overrides
+- Added `wire/opencode` helpers (`OPENCODE_USER_AGENT`, `toOpenCodeSessionToken`, `OPENCODE_SESSION_TOKEN_PATTERN`, `OPENCODE_GATE_TOOL_NAMES`, `withOpenCodeGateTools`) for the OpenCode gateway client-identity and free-tier body-gate contracts ([#12556](https://github.com/can1357/oh-my-pi/pull/12556) by [@palprateek](https://github.com/palprateek))
+
+### Changed
+
+- Centralized llama.cpp Qwen routing and thinking policy in KDL, with reviewed Bonsai lineage aliases and shared backend policy for custom provider names.
+- OpenCode Go/Zen live model discovery and usage polls now attribute with the canonical OpenCode client identity (`opencode/*` User-Agent + canonical `ses_` session token) instead of omp's UA and raw install id.
+
+### Fixed
+
+- Fixed OpenCode free-tier 403 (`FreeTierError`) on tool-less auxiliary calls: all OpenCode traffic now carries the client identity the gateway's gate requires.
 - Expanded OpenRouter provider support with embedding, reranking, video generation, text-to-speech, and speech-to-text capabilities, including five new speech-to-text models.
 - Added speech-to-text support to the OpenAI provider.
 

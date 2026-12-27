@@ -586,7 +586,12 @@ describe("executeBash", () => {
 		fs.mkdirSync(confD, { recursive: true });
 		fs.writeFileSync(path.join(confD, "..", "config.fish"), "function pi_fish_fn; echo fish-fn-ok; end\n");
 		fs.writeFileSync(path.join(confD, "pi-login.fish"), "if status is-login; echo fish-login-side-effect; end\n");
-		pinShell(fishPath!, { HOME: tempDir });
+		// fish reads `$XDG_CONFIG_HOME/fish/config.fish` when that variable is set
+		// and only falls back to `$HOME/.config/fish` otherwise. The Rust shell
+		// copies the host env verbatim (`std::env::vars_os`), so a machine-wide
+		// XDG_CONFIG_HOME would redirect the config.fish fixture below. Pin the
+		// variable to the same directory HOME already points at.
+		pinShell(fishPath!, { HOME: tempDir, XDG_CONFIG_HOME: path.join(tempDir, ".config") });
 		const result = await run("pi_fish_fn", { sessionKey: "fish-shell-path", useUserShell: true });
 		expect(result).toMatchObject({ cancelled: false, exitCode: 0 });
 		expect(result.output).toContain("fish-fn-ok"); // config.fish still loads (#1816)

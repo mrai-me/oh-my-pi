@@ -52,6 +52,7 @@ import { __resetProxyCache } from "@oh-my-pi/pi-ai/utils/proxy";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import type { Api, ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import { toOpenCodeSessionToken } from "@oh-my-pi/pi-catalog/wire/opencode";
 import * as piUtils from "@oh-my-pi/pi-utils";
 
 const { isRecord } = piUtils;
@@ -2644,7 +2645,9 @@ describe("requestCompactionV2Streaming", () => {
 			{ fetch },
 		);
 
-		expect(requests.map(request => request.headers.get("x-opencode-session"))).toEqual([header]);
+		expect(requests.map(request => request.headers.get("x-opencode-session"))).toEqual([
+			toOpenCodeSessionToken(header),
+		]);
 		expect(requests[0]?.url.endsWith("/responses")).toBe(true);
 		expect(requests[0]?.body.model).toBe(spec.remoteCompaction?.model ?? spec.id);
 	});
@@ -4579,7 +4582,7 @@ describe("compact() remote compaction", () => {
 		expect(v1?.url.endsWith("/responses/compact")).toBe(true);
 		expect(result.shortSummary).toBe("Remote compaction");
 		expect(completeSpy).not.toHaveBeenCalled();
-		expect(v1?.headers.get("x-opencode-session")).toBe("parent:task");
+		expect(v1?.headers.get("x-opencode-session")).toBe(toOpenCodeSessionToken("parent:task"));
 		expect(v1?.body.prompt_cache_key).toBe("parent:task");
 	});
 
@@ -4597,7 +4600,9 @@ describe("compact() remote compaction", () => {
 		});
 
 		// V2 (with its transient retries) and the V1 fallback all stay child-scoped.
-		expect(new Set(requests.map(request => request.headers.get("x-opencode-session")))).toEqual(new Set(["child-1"]));
+		expect(new Set(requests.map(request => request.headers.get("x-opencode-session")))).toEqual(
+			new Set([toOpenCodeSessionToken("child-1")]),
+		);
 		expect(requests.map(request => request.body.prompt_cache_key)).not.toContain("parent:task");
 	});
 

@@ -60,6 +60,22 @@ describe("isAuthRetryableError", () => {
 		[denied(), true],
 		["Error: 403 forbidden", true],
 		[new Error("Error 403: deepseek/deepseek-v4-flash is only available via Cline product surfaces."), false],
+		// OpenCode's free-tier gate denial (403 FreeTierError) is model-scoped
+		// client policy: the same key still serves paid SKUs, so rotation
+		// cannot fix it.
+		[
+			new ProviderHttpError(
+				'403 {"error":{"type":"FreeTierError","message":"OpenCode\'s free tier can only be used from within OpenCode"}}',
+				403,
+				{ code: "FreeTierError" },
+			),
+			false,
+		],
+		// The bare marker must also stay non-rotatable even if the wording shifts.
+		[new Error("403 request rejected (type=FreeTierError)"), false],
+		// A paid-SKU 403 on opencode that lacks the gate markers is still a
+		// normal access denial and must rotate.
+		[Object.assign(new Error("403 access to this model is denied for your plan"), { status: 403 }), true],
 		[authError(500), false],
 		[new Error("network blip"), false],
 		[undefined, false],

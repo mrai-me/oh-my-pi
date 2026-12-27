@@ -1230,14 +1230,16 @@ export function isClinePassSurfaceGateMessage(errorMessage: string | undefined):
 	return errorMessage !== undefined && CLINE_PASS_SURFACE_GATE_PATTERN.test(errorMessage);
 }
 
-const OPENCODE_FREE_TIER_GATE_PATTERN = /\bfree tier can only be used from within OpenCode\b/i;
+const OPENCODE_FREE_TIER_GATE_PATTERN = /\bfree tier can only be used from within OpenCode\b|\bFreeTierError\b/i;
 
 /**
  * OpenCode Zen serves its free models (`big-pickle`, `*-free`, the
  * `*-contributor-free` Muse Spark builds) only to the OpenCode app and answers
  * any other client with a 403 `FreeTierError` (#12306). The key is valid —
  * paid Zen models keep working on it — and sibling keys fail identically, so
- * the refusal must neither rotate nor block credentials.
+ * the refusal must neither rotate nor block credentials. The bare
+ * `FreeTierError` marker also matches, because omp's own rewrite keeps it for
+ * decision points that only see the final message.
  */
 export function isOpenCodeFreeTierGateMessage(errorMessage: string | undefined): boolean {
 	return errorMessage !== undefined && OPENCODE_FREE_TIER_GATE_PATTERN.test(errorMessage);

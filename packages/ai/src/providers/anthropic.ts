@@ -18,6 +18,7 @@ import { calculateCost, getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { isAnthropicOAuthToken } from "@oh-my-pi/pi-catalog/utils";
 import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@oh-my-pi/pi-catalog/wire/github-copilot";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
+import { OPENCODE_PUBLIC_KEY, requiresOpenCodeEnvironment } from "@oh-my-pi/pi-catalog/wire/opencode";
 import {
 	$env,
 	$flag,
@@ -178,7 +179,7 @@ import {
 import { prepareAnthropicImageContext } from "./anthropic-images";
 import { isAnthropicNarrationSignature, servedModelFromAnthropicSignature } from "./anthropic-signature";
 import { getOpenAIPromptCacheKey } from "./openai-shared";
-import { applyInferenceHeaders } from "./inference-headers";
+import { applyInferenceHeaders, ensureOpenCodeSystemPrompt } from "./inference-headers";
 import { applyStencilSpeedHeader, recordStencilServedTier, stripStencilBodySpeed } from "./stencil-speed";
 import { hasAnthropicMessageControls, redactSensitiveCredentials, transformMessages } from "./transform-messages";
 import { flattenFallbackMediaBlocks, NON_VISION_IMAGE_PLACEHOLDER } from "./vision-guard";
@@ -744,6 +745,8 @@ export type AnthropicClientOptionsArgs = {
 	fetch?: FetchImpl;
 	maxRetryDelayMs?: number;
 	sessionId?: string;
+	/** Conversation working directory, used for the OpenCode project identity. */
+	cwd?: string;
 	/** Session routing headers carry (`resolveCacheAffinitySessionId`; see `applyInferenceHeaders`). */
 	affinitySessionId?: string;
 	/** Working-identity cache key for this credential+host; undefined off the Copilot path. */
@@ -1874,6 +1877,7 @@ const streamAnthropicOnce = (
 						options?.sessionId ??
 						extractClaudeMetadataSessionId(options?.metadata?.user_id) ??
 						options?.promptCacheKey,
+					cwd: options?.cwd,
 					affinitySessionId: resolveCacheAffinitySessionId(options),
 					disableStrictTools,
 					dropPromptCacheBetas: dropCacheControl || dropCacheControlOptions,
@@ -3302,6 +3306,8 @@ type SystemBlockOptions = {
 	cacheControl?: AnthropicCacheControl;
 	/** Emit no `cache_control` on any block: the endpoint rejected the field. */
 	dropCacheControl?: boolean;
+	requiresOpenCodeEnvironment?: boolean;
+	cwd?: string;
 };
 
 export function buildAnthropicSystemBlocks(
@@ -3316,7 +3322,10 @@ export function buildAnthropicSystemBlocks(
 		cacheControl,
 		dropCacheControl = false,
 	} = options;
-	const sanitizedPrompts = normalizeSystemPrompts(systemPrompt);
+	const normalizedPrompts = normalizeSystemPrompts(systemPrompt);
+	const sanitizedPrompts = options.requiresOpenCodeEnvironment
+		? ensureOpenCodeSystemPrompt(normalizedPrompts, options.cwd)
+		: normalizedPrompts;
 	const blocks: AnthropicSystemBlock[] = [];
 	if (includeClaudeCodeInstruction && !sanitizedPrompts.some(prompt => prompt.startsWith(claudeBillingHeaderPrefix))) {
 		const identityBlock: AnthropicSystemBlock = { type: "text", text: claudeCodeSystemInstruction };
@@ -3350,6 +3359,11 @@ export interface GitHubCopilotAnthropicHeaderArgs {
 	/** Per-request Copilot headers (`buildCopilotDynamicHeaders`). */
 	dynamicHeaders?: Record<string, string>;
 	sessionId?: string;
+	/** Whether the model route requires OpenCode client headers and session format. */
+	requiresOpenCodeClient?: boolean;
+	/** Conversation working directory, used for the OpenCode project identity. */
+	cwd?: string;
+	/** Session routing headers carry (`resolveCacheAffinitySessionId`; see `applyInferenceHeaders`). */
 	affinitySessionId?: string;
 	dropPromptCacheBetas?: boolean;
 }
@@ -3377,6 +3391,8 @@ export function buildGitHubCopilotAnthropicHeaders(args: GitHubCopilotAnthropicH
 		providerType: model.providerType,
 		protocol: "anthropic",
 		sessionId: args.sessionId,
+		requiresOpenCodeClient: args.requiresOpenCodeClient,
+		cwd: args.cwd,
 		affinitySessionId: args.affinitySessionId,
 		compat: model.compat,
 	});
@@ -3386,7 +3402,7 @@ export function buildGitHubCopilotAnthropicHeaders(args: GitHubCopilotAnthropicH
 export function buildAnthropicClientOptions(args: AnthropicClientOptionsArgs): AnthropicClientOptionsResult {
 	const {
 		model,
-		apiKey,
+		apiKey: configuredApiKey,
 		extraBetas = [],
 		stream = true,
 		interleavedThinking = true,
@@ -3407,6 +3423,18 @@ export function buildAnthropicClientOptions(args: AnthropicClientOptionsArgs): A
 		copilotCacheKey,
 		copilotCacheSnapshot,
 	} = args;
+	// OpenCode's free tier takes the literal `public` as its credential and
+	// reads it after the client-identity gate; an empty `X-Api-Key` is a shape
+	// it does not accept. A configured key is never replaced, so OAuth and
+	// account keys on the paid lanes of the same provider keep working. An
+	// anonymous login resolves to the `N/A` no-auth sentinel; treat it as no
+	// key so the free-tier public credential is injected instead of `N/A`.
+	// Every other keyless route keeps the sentinel: header builders use it to
+	// send no credential at all rather than an empty `Bearer `.
+	const isKeyless = configuredApiKey === NO_AUTH_SENTINEL;
+	const configured = isKeyless ? "" : configuredApiKey;
+	const apiKey =
+		configured || (requiresOpenCodeEnvironment(model) ? OPENCODE_PUBLIC_KEY : isKeyless ? NO_AUTH_SENTINEL : "");
 	const compat = model.compat;
 	const disableStrictTools = args.disableStrictTools ?? compat.disableStrictTools;
 	const baseUrl = resolveAnthropicBaseUrl(model, apiKey);
@@ -3455,6 +3483,8 @@ export function buildAnthropicClientOptions(args: AnthropicClientOptionsArgs): A
 			headers,
 			dynamicHeaders,
 			sessionId,
+			requiresOpenCodeClient: requiresOpenCodeEnvironment(model),
+			cwd: args.cwd,
 			affinitySessionId,
 			dropPromptCacheBetas,
 		});
@@ -3521,6 +3551,8 @@ export function buildAnthropicClientOptions(args: AnthropicClientOptionsArgs): A
 		providerType: model.providerType,
 		protocol: "anthropic",
 		sessionId,
+		requiresOpenCodeClient: requiresOpenCodeEnvironment(model),
+		cwd: args.cwd,
 		affinitySessionId,
 		compat,
 	});
@@ -4331,6 +4363,8 @@ function buildParams(
 		claudeCodeTurn,
 		cacheControl,
 		dropCacheControl,
+		requiresOpenCodeEnvironment: requiresOpenCodeEnvironment(model),
+		cwd: options?.cwd,
 	});
 
 	// An on-demand compaction request ends inside the conversation: it makes no tool or effort change.

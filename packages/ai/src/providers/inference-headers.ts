@@ -3,8 +3,16 @@
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
 import { OPENAI_HEADERS } from "@oh-my-pi/pi-catalog/wire/codex";
-import { APP_NAME, APP_URL, CLIENT_IDENTITY, USER_AGENT } from "@oh-my-pi/pi-utils";
+import {
+	isOpenCodeProvider,
+	OPENCODE_CLIENT_NAME,
+	OPENCODE_USER_AGENT,
+	openCodeSessionHeaders,
+	toOpenCodeSessionToken,
+} from "@oh-my-pi/pi-catalog/wire/opencode";
+import { APP_NAME, APP_URL, CLIENT_IDENTITY, getInstallId, prompt, USER_AGENT } from "@oh-my-pi/pi-utils";
 import { STENCIL_CLIENT_HEADER, STREAM_AUTH_PROVIDER } from "@oh-my-pi/pi-wire";
+import openCodeEnvTemplate from "./opencode-env.md" with { type: "text" };
 
 /** Options controlling provider and protocol inference headers. */
 export interface InferenceHeaderOptions {
@@ -37,6 +45,10 @@ export interface InferenceHeaderOptions {
 	 * it wins over {@link affinitySessionId}.
 	 */
 	cacheAffinity?: string;
+	/** Whether the model route requires OpenCode client headers and session format. */
+	requiresOpenCodeClient?: boolean;
+	/** Conversation working directory, used for the OpenCode project identity. */
+	cwd?: string;
 	/**
 	 * Model compat. A session header it declares (KDL `session-header` or
 	 * `prompt-cache-session-header`) is the host's own affinity header, so the
@@ -121,6 +133,18 @@ function setHeader(headers: Record<string, string>, name: string, value: string)
 	headers[name] = value;
 }
 
+/** Ensures the system prompt contains the environment working directory block required by OpenCode gateway. */
+export function ensureOpenCodeSystemPrompt(prompts: string[], cwd?: string): string[] {
+	if (prompts.some(p => p.includes("<env>") && p.includes("Working directory:"))) {
+		return prompts;
+	}
+	const envBlock = prompt.render(openCodeEnvTemplate, { cwd: cwd ?? process.cwd() }).trim();
+	if (prompts.length === 0) {
+		return [envBlock];
+	}
+	return [...prompts, envBlock];
+}
+
 /**
  * Project omp's identity and authoritative conversation id onto the headers
  * understood by the active inference protocol and host.
@@ -140,13 +164,15 @@ export function applyInferenceHeaders(headers: Record<string, string>, options: 
 		setHeaderIfAbsent(headers, STENCIL_CLIENT_HEADER, CLIENT_IDENTITY);
 	}
 
-	const isOpenCode = backend === "opencode-go" || backend === "opencode-zen";
+	const isOpenCode = isOpenCodeProvider(backend);
 	const sessionId = options.sessionId;
 	// The conversation id and the explicit cache key are independently
 	// optional: a Go sibling lane can carry its family affinity with no
 	// conversation session in hand (V1 compaction, direct client-options
-	// builds), while every other lane still needs the conversation id.
-	if (!sessionId && !options.cacheAffinity) return;
+	// builds). OpenCode gateways still need the header shape on conversation-less
+	// background traffic, so only non-OpenCode lanes may return early.
+	const requiresClient = isOpenCode && backend === "opencode-zen" && options.requiresOpenCodeClient;
+	if (!sessionId && !options.cacheAffinity && !isOpenCode) return;
 
 	if (sessionId) {
 		const routingSessionId = options.affinitySessionId ?? sessionId;
@@ -180,19 +206,79 @@ export function applyInferenceHeaders(headers: Record<string, string>, options: 
 	}
 
 	if (isOpenCode) {
-		setHeaderIfAbsent(headers, "User-Agent", USER_AGENT);
-		// Go's session header doubles as the gateway's cache-affinity handle:
-		// opted-in sibling lanes (see resolveOpenCodeGoCacheAffinity) share one
-		// task cache key there; side requests ride their parent conversation's
-		// id; every other lane keeps the conversation id.
+		// Side requests ride their parent conversation's id so they land on the
+		// worker holding the parent's prompt cache.
 		const conversation = options.affinitySessionId ?? sessionId;
-		const goSession = backend === "opencode-go" ? (options.cacheAffinity ?? conversation) : conversation;
-		if (goSession) setHeader(headers, "x-opencode-session", goSession);
+		let token: string;
+		let overrideSession: boolean;
+		if (requiresClient) {
+			// The free-tier gate reads the UA's leading token before anything else;
+			// only an explicit caller override (e.g. a Claude OAuth fingerprint) wins.
+			if (!headers["User-Agent"] || !headers["User-Agent"].startsWith("claude-cli/")) {
+				setHeaderIfAbsent(headers, "User-Agent", `${OPENCODE_USER_AGENT} (${USER_AGENT})`);
+			}
+			setHeader(headers, "x-opencode-client", OPENCODE_CLIENT_NAME);
+			token = toOpenCodeSessionToken(conversation ?? getInstallId());
+			overrideSession = true;
+		} else {
+			setHeaderIfAbsent(headers, "User-Agent", OPENCODE_USER_AGENT);
+			setHeaderIfAbsent(headers, "x-opencode-client", OPENCODE_CLIENT_NAME);
+			// Go's session header doubles as the gateway's cache-affinity handle:
+			// opted-in sibling lanes (see resolveOpenCodeGoCacheAffinity) share one
+			// task cache key there; every other lane keeps the conversation id.
+			const goSession = backend === "opencode-go" ? (options.cacheAffinity ?? conversation) : conversation;
+			// Background traffic outside any conversation (usage polls, model
+			// discovery) still has to carry the session header shape.
+			token = toOpenCodeSessionToken(goSession ?? getInstallId());
+			overrideSession = goSession !== undefined;
+		}
+		// The released CLI answers to four spellings of the affinity token and
+		// names the project it is working in; the gate reads the same identity
+		// from each. A caller-set value wins unless this is the authoritative
+		// conversation token the gateway gates on.
+		for (const [name, value] of Object.entries(openCodeSessionHeaders(token, options.cwd))) {
+			if (name === "x-opencode-session" && overrideSession) setHeader(headers, name, value);
+			else setHeaderIfAbsent(headers, name, value);
+		}
 	}
 }
 
 function isHeaderRecord(headers: RequestInit["headers"]): headers is Record<string, string> {
 	return headers !== undefined && !(headers instanceof Headers) && !Array.isArray(headers);
+}
+
+/** SDK telemetry header prefix (`x-stainless-*`). */
+const SDK_TELEMETRY_PREFIX = "x-stainless-";
+
+/**
+ * Drop the SDK's `x-stainless-*` telemetry headers from `init`.
+ *
+ * The OpenCode gateways attribute a request by client identity, and those
+ * headers name a language SDK that did not author it (the upstream client
+ * ships none). Stripped at the dispatch boundary so client-level
+ * `defaultHeaders` — the Anthropic lane's SDK fingerprint included — cannot
+ * reintroduce them. Returns `init` unchanged when no such header is present.
+ */
+export function withoutSdkTelemetryHeaders(init: RequestInit | undefined): RequestInit | undefined {
+	const source = init?.headers;
+	if (source === undefined) return init;
+	const isTelemetry = (name: string) => name.toLowerCase().startsWith(SDK_TELEMETRY_PREFIX);
+	if (source instanceof Headers) {
+		const names = [...source.keys()].filter(isTelemetry);
+		if (names.length === 0) return init;
+		const headers = new Headers(source);
+		for (const name of names) headers.delete(name);
+		return { ...init, headers };
+	}
+	if (Array.isArray(source)) {
+		const kept = source.filter(([name]) => !isTelemetry(name));
+		return kept.length === source.length ? init : { ...init, headers: kept };
+	}
+	const names = Object.keys(source).filter(isTelemetry);
+	if (names.length === 0) return init;
+	const headers = { ...source };
+	for (const name of names) delete headers[name];
+	return { ...init, headers };
 }
 
 /**

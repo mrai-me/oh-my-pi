@@ -7,6 +7,7 @@ import {
 	isBareIdReferenceProvider,
 	isExcludedDiscoveryMode,
 	isExcludedModel,
+	isIncludedModel,
 	isLikelyOpenAIResponsesId,
 	modelLimitsFor,
 } from "../compat/behavior";
@@ -56,6 +57,13 @@ import { normalizeCharmHyperBaseUrl } from "../wire/charm-hyper";
 import { CLINEPASS_API_BASE_URL, clinePassClientHeaders } from "../wire/cline-pass";
 import { CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL } from "../wire/cloudflare-ai-gateway";
 import { coreWeaveProjectHeaders } from "../wire/coreweave";
+import {
+	OPENCODE_CLIENT_NAME,
+	OPENCODE_PUBLIC_KEY,
+	OPENCODE_USER_AGENT,
+	openCodeSessionHeaders,
+	toOpenCodeSessionToken,
+} from "../wire/opencode";
 import {
 	COPILOT_API_HEADERS,
 	COPILOT_DISCOVERY_HEADERS,
@@ -2321,6 +2329,11 @@ function openCodeModelManagerOptions(
 ): ModelManagerOptions<Api> {
 	const apiKey = config?.apiKey;
 	const defaultBasePath = withoutV1Suffix(getDefaultModelDiscoveryBaseUrl(providerId)!);
+	// The roster allow-list (`include-models` in the provider rules) is a
+	// statement about the keyless free tier: `Bearer public` cannot call the
+	// paid SKUs, so the anonymous picker lists only what it can run. A real
+	// account key may hold paid entitlements, so its roster stays complete.
+	const publicRosterOnly = !apiKey || apiKey === OPENCODE_PUBLIC_KEY;
 	const basePath = withoutV1Suffix(normalizeAnthropicBaseUrl(config?.baseUrl, defaultBasePath));
 	const discoveryBaseUrl = openCodeBaseUrlForApi("openai-completions", basePath);
 	const references = createBundledReferenceMap<Api>(providerId);
@@ -2365,6 +2378,7 @@ function openCodeModelManagerOptions(
 				if (!isRecord(payload)) return [];
 				return mapModelsDevToModels(payload, OPENCODE_MODELS_DEV_DESCRIPTORS)
 					.filter(model => model.provider === providerId)
+					.filter(model => !publicRosterOnly || isIncludedModel(providerId, model.id))
 					.map(model => {
 						const api = resolveApi(model.id, "openai-completions");
 						return { ...model, api, baseUrl: openCodeBaseUrlForApi(api, basePath) };
@@ -2378,8 +2392,15 @@ function openCodeModelManagerOptions(
 					provider: providerId,
 					baseUrl: discoveryBaseUrl,
 					apiKey,
-					// The gateway requires a stable `x-opencode-session` for attribution.
-					headers: { "User-Agent": USER_AGENT, "x-opencode-session": getInstallId() },
+					// Live discovery hits the OpenCode gateway outside any
+					// conversation: attribute with the canonical client identity
+					// (x-opencode-session + opencode/* UA, see wire/opencode)
+					// instead of Bun's default.
+					headers: {
+						"User-Agent": OPENCODE_USER_AGENT,
+						"x-opencode-client": OPENCODE_CLIENT_NAME,
+						...openCodeSessionHeaders(toOpenCodeSessionToken(getInstallId())),
+					},
 					mapModel: (entry, defaults) => {
 						const reference = references.get(defaults.id);
 						const name = toModelName(entry.name, reference?.name ?? defaults.name);
@@ -2436,7 +2457,9 @@ function openCodeModelManagerOptions(
 						seed.baseUrl === defaultSystemOne ? { ...seed, baseUrl: openCodeSystemOneBaseUrl(basePath) } : seed,
 					);
 				const seedIds = new Set(seeds.map(seed => seed.id));
-				return [...discovered.filter(model => !seedIds.has(model.id)), ...seeds];
+				return [...discovered.filter(model => !seedIds.has(model.id)), ...seeds].filter(
+					model => !publicRosterOnly || isIncludedModel(providerId, model.id),
+				);
 			},
 		}),
 	};

@@ -333,6 +333,11 @@ describe("browser executable selection", () => {
 				await dir.remove();
 			}
 		},
+		// The probe is a separate `bun` process, so this test's cost includes a full
+		// runtime startup plus the stub-binary writes. That exceeded bun's 5000ms
+		// default when the whole suite ran with the CPU saturated, even though the
+		// resolution logic itself is synchronous.
+		60_000,
 	);
 
 	// XDG_CACHE_HOME does not relocate the Puppeteer cache on Windows.

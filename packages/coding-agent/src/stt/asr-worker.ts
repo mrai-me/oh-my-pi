@@ -17,8 +17,8 @@ import {
 	TRANSFORMERS_VERSION,
 } from "../subprocess/worker-runtime";
 import { resolveTinyModelDevicePreference, type TinyModelDevice, tinyModelDeviceLoadOrder } from "../tiny/device";
-import { resolveTinyModelDtypeOverride, type TinyModelDtype } from "../tiny/dtype";
 import { runFramedStdioWorker } from "../daemon/modules/speech-frames";
+import { resolveLocalModelDtype, resolveTinyModelDtypeOverride, type TinyModelDtype } from "../tiny/dtype";
 import type { SttTransport, SttWorkerInbound, SttWorkerOutbound } from "./asr-protocol";
 import { type EndpointerEvent, StreamEndpointer } from "./endpointer";
 import {
@@ -162,7 +162,7 @@ async function loadPipelineOnDevice(
 ): Promise<WhisperPipeline> {
 	return transformers.pipeline(ASR_TASK, spec.repo, {
 		device,
-		dtype: sttModelDtypeOverride ?? spec.dtype,
+		dtype: resolveLocalModelDtype(sttModelDtypeOverride, spec.dtype),
 		progress_callback: info => sendProgress(transport, requestId, modelKey, info),
 	});
 }
@@ -240,7 +240,7 @@ async function loadTransformersModel(
 		engine: "transformers",
 		device,
 		requestedDevice: sttModelDevicePreference.device,
-		dtype: sttModelDtypeOverride ?? spec.dtype,
+		dtype: resolveLocalModelDtype(sttModelDtypeOverride, spec.dtype),
 		elapsedMs: Math.round(performance.now() - startedAt),
 	});
 	const languageDetector = spec.englishOnly ? undefined : new WhisperLanguageDetector(pipeline.model);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
+import { OPENCODE_SESSION_TOKEN_PATTERN, OPENCODE_USER_AGENT } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { recordingFetch } from "./helpers/tai12";
-import { USER_AGENT } from "@oh-my-pi/pi-utils";
 import { opencodeGoRankingStrategy, opencodeGoUsageProvider } from "../src/usage/opencode-go";
 
 const DEFAULT_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
@@ -73,8 +73,10 @@ describe("opencode-go usage provider", () => {
 			);
 			expect(urls).toEqual([expected]);
 			expect(headers?.get("authorization")).toBe("Bearer sk-test");
-			expect(headers?.get("user-agent")).toBe(USER_AGENT);
-			expect(headers?.get("x-opencode-session")).toMatch(/\S/);
+			// Attribution headers: canonical OpenCode client identity (opencode/*
+			// UA + ses_-shaped session header), not Bun's default.
+			expect(headers?.get("user-agent")).toBe(OPENCODE_USER_AGENT);
+			expect(headers?.get("x-opencode-session")).toMatch(OPENCODE_SESSION_TOKEN_PATTERN);
 			expect(report?.limits.map(limit => limit.scope.windowId)).toEqual(["5h", "7d", "monthly"]);
 		},
 	);

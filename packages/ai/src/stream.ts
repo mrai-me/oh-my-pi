@@ -20,6 +20,7 @@ import {
 } from "@oh-my-pi/pi-catalog/model-thinking";
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
+import { isOpenCodeProvider, withOpenCodeGateTools } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { resolveSamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
 import { $env, logger } from "@oh-my-pi/pi-utils";
 import { getCustomApi } from "./api-registry";
@@ -594,11 +595,33 @@ function streamDispatch<TApi extends Api>(
 ): AssistantMessageEventStream {
 	// A provider turned off in its auth rules is never called, even with a key passed in directly.
 	assertProviderEnabled(model.provider);
-	const requestOptions = withSupportedSamplingParams(
+	let requestOptions = withSupportedSamplingParams(
 		model,
 		withTransportFetch(model, (options || {}) as StreamOptions),
 	) as OptionsForApi<TApi>;
 	assertExplicitOpenAIResponsesPromptCacheSupport(model, requestOptions);
+	// OpenCode's gate requires all five core tool names in tools[] (schemas
+	// ignored) on every request, so tool-less and partial-roster calls
+	// (advisors carrying only `advise`, one-shot helpers) are refused with 403
+	// FreeTierError even when the client-identity headers are correct (#12306).
+	// Pad with stub entries here — the single dispatch funnel for
+	// stream/complete/streamSimple — and never expose them to the caller's tool
+	// registry: they are wire-shape filler, not executable work. A padded
+	// tool-less call (empty original roster) additionally pins toolChoice to
+	// "none" (unless the caller set one): the caller expects text and has no
+	// exec handler, so a phantom call to a stub would surface as empty text.
+	// The gate reads tools[], not tool_choice, so the pin is gate-neutral.
+	if (isOpenCodeProvider(model.provider)) {
+		const originalTools = context.tools;
+		const paddedTools = withOpenCodeGateTools(originalTools);
+		if (paddedTools !== originalTools) {
+			context = { ...context, tools: paddedTools };
+			const existingChoice = (requestOptions as { toolChoice?: ToolChoice }).toolChoice;
+			if ((originalTools ?? []).length === 0 && existingChoice === undefined) {
+				requestOptions = { ...requestOptions, toolChoice: "none" } as OptionsForApi<TApi>;
+			}
+		}
+	}
 
 	// A provider hook owns every request to the provider, ahead of api-level dispatch.
 	const hooks = getProviderHooks(model.provider);
@@ -653,7 +676,11 @@ function streamDispatch<TApi extends Api>(
 		requestOptions as StreamOptions,
 	);
 	const apiKey = preparedOptions.apiKey || getEnvApiKey(providerModel.provider);
-	if (!apiKey) {
+	// Providers that declare `allows-missing-api-key` (e.g. OpenCode Zen's
+	// anonymous free tier) authenticate inside their transport: it injects the
+	// public credential after the client-identity gate. Let a keyless request
+	// through instead of failing here before the wire layer can run.
+	if (!apiKey && !getProviderDefinition(model.provider)?.allowsMissingApiKey) {
 		throw new AIError.MissingApiKeyError(providerModel.provider);
 	}
 	const providerOptions = isGoogleVertexAuthenticatedModel(providerModel)

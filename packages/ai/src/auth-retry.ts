@@ -10,7 +10,7 @@ import type {
 import type { ServiceTier } from "./types";
 import * as AIError from "./error";
 import { isAuthRetryableError, isInvalidatedOAuthTokenError, isRevokedOAuthBearerError } from "./error/auth-classify";
-import { isAccountPolicyError, isUsageLimit } from "./error/flags";
+import { isAccountPolicyError, isOpenCodeFreeTierGateMessage, isUsageLimit } from "./error/flags";
 import { isConcurrencyCapExclusion, isUsageLimitOutcome } from "./error/rate-limit";
 
 /**
@@ -253,13 +253,16 @@ function isDirectCredentialRotationError(error: unknown): boolean {
 	if (isUsageLimit(error) || isInvalidatedOAuthTokenError(error)) return true;
 	const status = AIError.status(error);
 	const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
-	// A 403 normally means a valid token lacks access, so rotate through
-	// siblings. A concurrency-cap 403 is transient instead; do not burn a
-	// sibling before the caller's backoff layer can retry it.
 	const isForbidden =
 		status === 403 ||
 		(status === undefined && message !== undefined && extractHttpStatusFromError({ message }) === 403);
-	if (isForbidden && !isConcurrencyCapExclusion(status, message)) return true;
+	// A 403 normally means a valid token lacks access, so rotate through
+	// siblings. A concurrency-cap 403 is transient instead; do not burn a
+	// sibling before the caller's backoff layer can retry it. OpenCode's
+	// free-tier gate denial is model-scoped client policy: sibling keys fail
+	// identically, and the credential keeps serving paid SKUs.
+	if (isForbidden && !isConcurrencyCapExclusion(status, message) && !isOpenCodeFreeTierGateMessage(message))
+		return true;
 	return isUsageLimitOutcome(status, message);
 }
 

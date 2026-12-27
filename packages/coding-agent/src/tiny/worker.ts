@@ -38,6 +38,7 @@ import { resolveTinyModelDtypeOverride, type TinyModelDtype } from "./dtype";
 import {
 	getTinyLocalModelSpec,
 	isTinyLocalModelKey,
+	planTinyTextOnnxLoad,
 	type TinyLocalModelKey,
 	type TinyTitleLocalModelSpec,
 } from "./models";
@@ -123,7 +124,9 @@ class OnnxModel {
 	#spec: TinyTitleLocalModelSpec;
 	#modelKey: TinyLocalModelKey;
 	#devicePreference: TinyModelDevicePreference;
-	#dtypeOverride: TinyModelDtype | undefined;
+	#dtype: TinyModelDtype;
+	/** Set when this host cannot load any export the model publishes (checked before any download). */
+	#unsupportedReason: string | undefined;
 	#runtime = new MemoizedRuntime<TransformersRuntime>();
 	#pipeline: Promise<TextGenerationPipeline> | null = null;
 
@@ -136,7 +139,9 @@ class OnnxModel {
 		this.#modelKey = modelKey;
 		this.#spec = spec;
 		this.#devicePreference = devicePreference;
-		this.#dtypeOverride = dtypeOverride;
+		const plan = planTinyTextOnnxLoad(spec, dtypeOverride);
+		this.#dtype = plan.dtype;
+		this.#unsupportedReason = plan.unsupportedReason;
 	}
 
 	#loadRuntime(reply: ReplyTransport, requestId: string): Promise<TransformersRuntime> {
@@ -162,7 +167,7 @@ class OnnxModel {
 			try {
 				const generator = await transformers.pipeline("text-generation", this.#spec.repo, {
 					device,
-					dtype: this.#dtypeOverride ?? this.#spec.dtype,
+					dtype: this.#dtype,
 					progress_callback: info => sendProgress(reply, requestId, this.#modelKey, info),
 				});
 				return { generator, device };
@@ -189,8 +194,8 @@ class OnnxModel {
 	/** Resident pipeline, loading (with progress for `requestId`) on first use. */
 	pipeline(reply: ReplyTransport, requestId: string): Promise<TextGenerationPipeline> {
 		if (this.#pipeline) return this.#pipeline;
-		if (this.#spec.onnxUnsupportedReason) {
-			return Promise.reject(new Error(`${this.#modelKey} is unavailable: ${this.#spec.onnxUnsupportedReason}`));
+		if (this.#unsupportedReason) {
+			return Promise.reject(new Error(`${this.#modelKey} is unavailable: ${this.#unsupportedReason}`));
 		}
 		const startedAt = performance.now();
 		const loaded = this.#loadRuntime(reply, requestId)
@@ -202,7 +207,7 @@ class OnnxModel {
 						repo: this.#spec.repo,
 						device,
 						requestedDevice: this.#devicePreference.device,
-						dtype: this.#dtypeOverride ?? this.#spec.dtype,
+						dtype: this.#dtype,
 						elapsedMs: Math.round(performance.now() - startedAt),
 					});
 					return generator;
