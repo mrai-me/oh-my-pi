@@ -417,4 +417,59 @@ describe("ModelRegistry", () => {
 
 		expect(registry.hasConfiguredAuth(vertexModel)).toBe(false);
 	});
+
+	test("anonymous OpenCode Console shows only allow-listed bundled rows until a key is stored", async () => {
+		const request = new Set(["opencode-zen", "openai"]);
+		const zenIds = () =>
+			registry
+				.getAvailableForProviders(request, "all")
+				.filter(model => model.provider === "opencode-zen")
+				.map(model => model.id);
+		const anonymous = zenIds();
+		expect(anonymous).toContain("deepseek-v4.1-flash-free");
+		expect(anonymous).toContain("jev-1.13-free");
+		for (const id of [
+			"deepseek-v4.1-flash",
+			"jev-1.13",
+			"jev-1.14",
+			"gemini-decision-1",
+			"gpt-6-luna-decision",
+			"claude-opus-5-6",
+		]) {
+			expect(anonymous).not.toContain(id);
+		}
+
+		await authStorage.credentials.set("opencode-zen", { type: "api_key", key: "sk-zen", source: "login" });
+		const keyed = zenIds();
+		expect(keyed).toContain("deepseek-v4.1-flash");
+		expect(keyed).toContain("jev-1.14");
+	});
+
+	test("OpenCode Console anonymous discovery drops bundled paid judges while a key retains them", async () => {
+		const fetch = async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith("/models")) return Response.json({ data: [{ id: "live-chat-free" }] });
+			return new Response(null, { status: 503 });
+		};
+		const discover = async (cacheFile: string) => {
+			const target = new ModelRegistry(authStorage, modelsPath, {
+				cacheDbPath: path.join(tmpDir, cacheFile),
+				fetch,
+			});
+			await target.refreshProvider("opencode-zen", "online");
+			return target.getAvailableForProviders(new Set(["opencode-zen"]), "all").map(model => model.id);
+		};
+
+		const anonymous = await discover("anonymous.db");
+		expect(anonymous).toContain("live-chat-free");
+		expect(anonymous).toContain("jev-1.13-free");
+		for (const id of ["jev-1.13", "jev-1.14", "gemini-decision-1", "gpt-6-luna-decision"]) {
+			expect(anonymous).not.toContain(id);
+		}
+
+		await authStorage.credentials.set("opencode-zen", { type: "api_key", key: "sk-zen", source: "login" });
+		const keyed = await discover("keyed.db");
+		expect(keyed).toContain("live-chat-free");
+		expect(keyed).toContain("jev-1.14");
+	});
 });

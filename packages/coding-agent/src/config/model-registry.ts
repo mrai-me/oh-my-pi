@@ -43,6 +43,7 @@ import {
 	reviewedCollapseTable,
 } from "@oh-my-pi/pi-catalog/compat/collapse";
 import { compileRuleDirectives, isRuleDirective } from "@oh-my-pi/pi-catalog/compat/axes";
+import { isIncludedModel } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { readEndpointTypeDetection, writeEndpointTypeDetection } from "@oh-my-pi/pi-catalog/compat/endpoint-detection";
 import {
 	clampCodexContextWindow,
@@ -225,6 +226,10 @@ const LOCAL_PROBE_JOIN_MS = 750;
 const LOCAL_PROBE_POLL_MS = 25;
 /** `scheme://user:pass@` in free text (e.g. a fetch error echoing the request URL). */
 const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
+/** Providers whose keyless tier lists only part of their bundled roster. */
+const KEYLESS_ROSTER_AUTH_PROVIDERS = getBundledProviders()
+	.filter(provider => getProviderDefinition(provider)?.allowsMissingApiKey === true)
+	.sort();
 const BUILT_IN_MODEL_MANAGER_PROVIDER_IDS: Readonly<Record<string, true>> = Object.freeze(
 	Object.fromEntries(
 		[...PROVIDER_DESCRIPTORS.map(descriptor => descriptor.providerId), ...SPECIAL_MODEL_MANAGER_PROVIDER_IDS].map(
@@ -655,7 +660,7 @@ export class ModelRegistry {
 		aliasRevision: number;
 		validUntil: number;
 	};
-	#providerLookupSnapshots: Map<string, Model<Api>[]> = new Map();
+	#providerLookupSnapshots: Map<string, { policyKey: string; models: Model<Api>[] }> = new Map();
 	#fullKindSnapshots = new WeakMap<Model<Api>[], Partial<Record<ModelKind, Model<Api>[]>>>();
 	#customProviderApiKeys: Map<string, string> = new Map();
 	// Every command-backed (`!cmd`) config value a provider carries — apiKey plus
@@ -2396,10 +2401,15 @@ export class ModelRegistry {
 
 	#staticPolicyKey(): string {
 		const { extendedContext, compactionPoints } = this.#hardcodedPolicyInputs();
+		const keylessRosterAuth = KEYLESS_ROSTER_AUTH_PROVIDERS.map(provider => [
+			provider,
+			this.authStorage.keys.source(provider, { env: "aliases" }) !== undefined,
+		]);
 		return JSON.stringify([
 			extendedContext,
 			compactionPoints,
 			[...getDisabledProviderIdsFromSettings(this.#settings)].sort(),
+			keylessRosterAuth,
 		]);
 	}
 
@@ -2613,13 +2623,22 @@ export class ModelRegistry {
 		return this.#models;
 	}
 
+	/** Without provider auth, an allow-listed keyless tier can only run its listed rows. */
+	#isBundledModelAvailableWithoutAuth(model: Pick<Model<Api>, "provider" | "id">): boolean {
+		if (getProviderDefinition(model.provider)?.allowsMissingApiKey !== true) return true;
+		if (this.authStorage.keys.source(model.provider, { env: "aliases" }) !== undefined) return true;
+		return isIncludedModel(model.provider, model.id);
+	}
+
 	/** Load built-in models, applying provider-level overrides only.
 	 *  Per-model overrides are applied later by #applyModelOverrides. */
 	#loadBuiltInModels(overrides: Map<string, ProviderOverride>, providerFilter?: ReadonlySet<string>): Model<Api>[] {
 		const now = Date.now();
 		return getBundledProviders().flatMap(provider => {
 			if (providerFilter && !providerFilter.has(provider)) return [];
-			const models = getBundledModels(provider as Parameters<typeof getBundledModels>[0]) as Model<Api>[];
+			const models = (getBundledModels(provider as Parameters<typeof getBundledModels>[0]) as Model<Api>[]).filter(
+				model => this.#isBundledModelAvailableWithoutAuth(model),
+			);
 			const providerOverride = overrides.get(provider);
 			if (!providerOverride) return models;
 			return models.map(model => this.#overriddenBuiltInModel(model, providerOverride, now));
@@ -5139,13 +5158,14 @@ export class ModelRegistry {
 		if (full) return full;
 		const normalizedProvider = provider.trim().toLowerCase();
 		if (!normalizedProvider) return [];
+		const policyKey = this.#staticPolicyKey();
 		const cached = this.#providerLookupSnapshots.get(normalizedProvider);
-		if (cached) return cached;
+		if (cached?.policyKey === policyKey) return cached.models;
 		const matchingProviders = new Set(
 			this.#knownStaticProviders().filter(candidate => candidate.toLowerCase() === normalizedProvider),
 		);
 		const models = this.#composeStaticModels(matchingProviders);
-		this.#providerLookupSnapshots.set(normalizedProvider, models);
+		this.#providerLookupSnapshots.set(normalizedProvider, { policyKey, models });
 		return models;
 	}
 

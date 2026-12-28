@@ -2340,10 +2340,11 @@ function openCodeModelManagerOptions(
 	// paid SKUs, so the anonymous picker lists only what it can run. A real
 	// account key may hold paid entitlements, so its roster stays complete.
 	const publicRosterOnly = !apiKey || apiKey === OPENCODE_PUBLIC_KEY;
+	const anonymousZen = providerId === "opencode-zen" && publicRosterOnly;
 	// Static bundled rows follow the same allow-list: otherwise every paid SKU
 	// stays visible offline or before discovery lands. Live discovery runs with
 	// the public credential too, pruning retired rows and hiding paid ones.
-	const staticModels = publicRosterOnly
+	const staticModels = anonymousZen
 		? getBundledModelSlice(providerId).filter(model => isIncludedModel(providerId, model.id))
 		: undefined;
 	const discoveryApiKey = apiKey || (providerId === "opencode-zen" ? OPENCODE_PUBLIC_KEY : undefined);
@@ -2406,7 +2407,7 @@ function openCodeModelManagerOptions(
 					provider: providerId,
 					baseUrl: discoveryBaseUrl,
 					apiKey: discoveryApiKey,
-					retryWithoutApiKeyOnUnauthorized: publicRosterOnly,
+					retryWithoutApiKeyOnUnauthorized: anonymousZen,
 					// Live discovery hits the OpenCode gateway outside any
 					// conversation: attribute with the canonical client identity
 					// (x-opencode-session + opencode/* UA, see wire/opencode)
