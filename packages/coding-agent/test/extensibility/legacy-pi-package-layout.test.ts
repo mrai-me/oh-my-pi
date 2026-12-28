@@ -29,7 +29,12 @@ async function writeInstall(temp: TempDir, nested: boolean, withCodingAgent: boo
 			path.join(dir, "package.json"),
 			JSON.stringify({
 				name: `@oh-my-pi/${npmDir}`,
-				exports: { ".": "./src/index.ts", "./oauth": "./src/oauth.ts", "./sub/*": "./src/sub/*.ts" },
+				exports: {
+					".": "./src/index.ts",
+					"./oauth": "./src/oauth.ts",
+					"./payload.wasm": "./assets/missing.wasm",
+					"./sub/*": "./src/sub/*.ts",
+				},
 			}),
 		);
 		// A top-level assignment survives tree shaking.
@@ -73,6 +78,7 @@ describe("legacy pi virtual module package layout (issue #15208)", () => {
 				"@oh-my-pi/pi-agent-core/sub/helper",
 			]),
 		);
+		expect(keys).not.toContain("@oh-my-pi/pi-agent-core/payload.wasm");
 		// Shims stay inside the installed coding-agent package.
 		expect(entries.find(entry => entry.key === "@oh-my-pi/pi-ai")?.importSpecifier).toBe(
 			path.join(layout.packageDir, "src/extensibility/legacy-pi-ai-shim.ts"),

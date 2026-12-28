@@ -210,6 +210,9 @@ export async function collectBundledPiEntries(layout: LegacyPiLayout = DEFAULT_L
 
 		for (const exportKey in exportsField) {
 			if (!exportKey.startsWith("./") || exportKey === "." || exportKey.includes("*")) continue;
+			// WebAssembly assets (`./wasm.wasm`) are binary build outputs, not JS
+			// modules; importing them here breaks compiled builds when absent.
+			if (exportImportTarget(exportsField[exportKey])?.endsWith(".wasm")) continue;
 			const subpath = exportKey.slice(2);
 			const key = `${manifest.name}/${subpath}`;
 			addEntry(key, bindingForSubpath(pkg.identifier, subpath), key);
