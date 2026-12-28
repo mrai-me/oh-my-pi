@@ -34,6 +34,8 @@ c_math! {
 	atan(x: f64) -> f64;
 	atan2(y: f64, x: f64) -> f64;
 	atan2f(y: f32, x: f32) -> f32;
+	cbrt(x: f64) -> f64;
+	cbrtf(x: f32) -> f32;
 	cos(x: f64) -> f64;
 	cosf(x: f32) -> f32;
 	cosh(x: f64) -> f64;
@@ -42,6 +44,10 @@ c_math! {
 	exp2f(x: f32) -> f32;
 	expf(x: f32) -> f32;
 	expm1(x: f64) -> f64;
+	fma(x: f64, y: f64, z: f64) -> f64;
+	fmaf(x: f32, y: f32, z: f32) -> f32;
+	fmod(x: f64, y: f64) -> f64;
+	fmodf(x: f32, y: f32) -> f32;
 	hypot(x: f64, y: f64) -> f64;
 	hypotf(x: f32, y: f32) -> f32;
 	log(x: f64) -> f64;
@@ -49,6 +55,7 @@ c_math! {
 	log10f(x: f32) -> f32;
 	log1p(x: f64) -> f64;
 	log2(x: f64) -> f64;
+	log2f(x: f32) -> f32;
 	logf(x: f32) -> f32;
 	pow(x: f64, y: f64) -> f64;
 	powf(x: f32, y: f32) -> f32;
