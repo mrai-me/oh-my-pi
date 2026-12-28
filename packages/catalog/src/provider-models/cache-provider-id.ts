@@ -324,11 +324,13 @@ export function resolveModelCacheProviderId(providerId: string, options: ModelCa
 		case "opencode-zen": {
 			// v3: gateway-first rows cached before stencil enrichment carry null
 			// limits and `reasoning: false`; use a fresh namespace so they refetch.
+			// v4: anonymous Zen rosters now follow the free-tier allow-list and
+			// live discovery, so cached paid or retired rows must not survive.
 			const configuredBaseUrl = options.baseUrl ?? getDefaultModelDiscoveryBaseUrl(providerId)!;
 			const trimmedBaseUrl = configuredBaseUrl.endsWith("/") ? configuredBaseUrl.slice(0, -1) : configuredBaseUrl;
 			const discoveryBaseUrl = trimmedBaseUrl.endsWith("/v1") ? trimmedBaseUrl : `${trimmedBaseUrl}/v1`;
 			const scope = `${options.apiKey ?? ""}\u0000${discoveryBaseUrl}`;
-			return `${providerId}:models-v3:${Bun.hash(scope).toString(36)}`;
+			return `${providerId}:models-v4:${Bun.hash(scope).toString(36)}`;
 		}
 		case "github-copilot": {
 			// Copilot model specs bake in the plan-specific endpoint (personal vs

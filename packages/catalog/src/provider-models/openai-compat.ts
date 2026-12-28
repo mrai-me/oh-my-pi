@@ -32,7 +32,13 @@ import { bareModelId } from "../identity/id";
 import { SNAPSHOT_SUFFIX_PATTERN } from "../identity/metrics";
 import { costReference, inheritReferenceInput, resolveModelReference } from "../identity/reference";
 import type { ModelManagerOptions, ModelsDevFallback } from "../model-manager";
-import { type GeneratedProvider, getBundledModel, getBundledModels, getBundledProviders } from "../models";
+import {
+	type GeneratedProvider,
+	getBundledModel,
+	getBundledModelSlice,
+	getBundledModels,
+	getBundledProviders,
+} from "../models";
 import { datedCost } from "../pricing";
 import {
 	type InputModality,
@@ -2334,6 +2340,13 @@ function openCodeModelManagerOptions(
 	// paid SKUs, so the anonymous picker lists only what it can run. A real
 	// account key may hold paid entitlements, so its roster stays complete.
 	const publicRosterOnly = !apiKey || apiKey === OPENCODE_PUBLIC_KEY;
+	// Static bundled rows follow the same allow-list: otherwise every paid SKU
+	// stays visible offline or before discovery lands. Live discovery runs with
+	// the public credential too, pruning retired rows and hiding paid ones.
+	const staticModels = publicRosterOnly
+		? getBundledModelSlice(providerId).filter(model => isIncludedModel(providerId, model.id))
+		: undefined;
+	const discoveryApiKey = apiKey || (providerId === "opencode-zen" ? OPENCODE_PUBLIC_KEY : undefined);
 	const basePath = withoutV1Suffix(normalizeAnthropicBaseUrl(config?.baseUrl, defaultBasePath));
 	const discoveryBaseUrl = openCodeBaseUrlForApi("openai-completions", basePath);
 	const references = createBundledReferenceMap<Api>(providerId);
@@ -2364,6 +2377,7 @@ function openCodeModelManagerOptions(
 	};
 	return {
 		providerId,
+		...(staticModels ? { staticModels } : {}),
 		cacheProviderId: resolveModelCacheProviderId(providerId, { apiKey, baseUrl: discoveryBaseUrl }),
 		dynamicModelsAuthoritative: true,
 		// Route pins and capability migrations are cache identity (#8957, #9960, #10543).
@@ -2385,13 +2399,14 @@ function openCodeModelManagerOptions(
 					});
 			},
 		},
-		...(apiKey && {
+		...(discoveryApiKey && {
 			fetchDynamicModels: async () => {
 				const discovered = await fetchOpenAICompatibleModels<Api>({
 					api: "openai-completions",
 					provider: providerId,
 					baseUrl: discoveryBaseUrl,
-					apiKey,
+					apiKey: discoveryApiKey,
+					retryWithoutApiKeyOnUnauthorized: publicRosterOnly,
 					// Live discovery hits the OpenCode gateway outside any
 					// conversation: attribute with the canonical client identity
 					// (x-opencode-session + opencode/* UA, see wire/opencode)

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { isIncludedModel } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { readModelCache, writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
@@ -18,6 +19,7 @@ import {
 } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
 import type { Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import {
+	OPENCODE_PUBLIC_KEY,
 	OPENCODE_SESSION_TOKEN_PATTERN,
 	OPENCODE_USER_AGENT,
 	toOpenCodeProjectId,
@@ -961,6 +963,39 @@ describe("OpenCode provider discovery", () => {
 				});
 				expect(model?.thinking?.requiresEffort).toBeUndefined();
 			}
+		});
+	});
+
+	test("anonymous Zen discovery lists only the free roster with the public credential", async () => {
+		await withTempDir(async dir => {
+			const seen: Headers[] = [];
+			const options = opencodeZenModelManagerOptions({
+				fetch: async (input, init) => {
+					if (String(input).includes("catalog.stencil.so")) return Response.json({});
+					seen.push(new Headers(init?.headers));
+					return modelListResponse(["deepseek-v4-flash-free", "claude-opus-4-8", "jev-1.14"]);
+				},
+			});
+			const result = await resolveProviderModels({ ...options, cacheDbPath: path.join(dir, "models.db") }, "online");
+			// Retired bundled free rows (e.g. `hy3-free` absent from this listing) are pruned;
+			// paid live rows and paid judge seeds are filtered out, leaving the free seed.
+			expect(ids(result.models)).toEqual(["deepseek-v4-flash-free", "jev-1.13-free"].sort());
+			expect(seen.some(headers => headers.get("authorization") === `Bearer ${OPENCODE_PUBLIC_KEY}`)).toBe(true);
+		});
+	});
+
+	test("anonymous Zen bundled fallback hides paid SKUs", async () => {
+		await withTempDir(async dir => {
+			const options = opencodeZenModelManagerOptions({
+				fetch: async () => new Response("unavailable", { status: 503 }),
+			});
+			const result = await resolveProviderModels(
+				{ ...options, modelsDev: undefined, cacheDbPath: path.join(dir, "models.db") },
+				"online",
+			);
+			expect(result.models.length).toBeGreaterThan(0);
+			expect(result.models.every(model => isIncludedModel("opencode-zen", model.id))).toBe(true);
+			expect(result.models.some(model => model.id === "deepseek-v4.1-flash")).toBe(false);
 		});
 	});
 
