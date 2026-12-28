@@ -2,7 +2,7 @@ name: Build OMP x64
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
