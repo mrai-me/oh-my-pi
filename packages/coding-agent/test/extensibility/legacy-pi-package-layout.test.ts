@@ -32,8 +32,9 @@ async function writeInstall(temp: TempDir, nested: boolean, withCodingAgent: boo
 				exports: {
 					".": "./src/index.ts",
 					"./oauth": "./src/oauth.ts",
-					"./payload.wasm": "./assets/missing.wasm",
 					"./sub/*": "./src/sub/*.ts",
+					// Never written, like the natives `.wasm` in a checkout that did not build it.
+					"./addon.wasm": "./native/addon.wasm",
 				},
 			}),
 		);
@@ -78,7 +79,7 @@ describe("legacy pi virtual module package layout (issue #15208)", () => {
 				"@oh-my-pi/pi-agent-core/sub/helper",
 			]),
 		);
-		expect(keys).not.toContain("@oh-my-pi/pi-agent-core/payload.wasm");
+		expect(keys).not.toContain("@oh-my-pi/pi-agent-core/addon.wasm");
 		// Shims stay inside the installed coding-agent package.
 		expect(entries.find(entry => entry.key === "@oh-my-pi/pi-ai")?.importSpecifier).toBe(
 			path.join(layout.packageDir, "src/extensibility/legacy-pi-ai-shim.ts"),
