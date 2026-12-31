@@ -49,7 +49,7 @@ import type {
 	ToolChoice,
 	ToolResultMessage,
 } from "../types";
-import { parseServiceTier } from "../types";
+import { getServiceTierCostMultiplier, parseServiceTier } from "../types";
 import {
 	normalizeSystemPrompts,
 	normalizeToolCallId,
@@ -2090,9 +2090,7 @@ const streamOpenAICompletionsOnce = (
 			// Usage and the tier echo can arrive in either order, so the label and the price settle together here.
 			if (model.provider === "fireworks-nexus" && activeRequestParams?.service_tier === "priority") {
 				output.serviceTier = servedServiceTier ? parseServiceTier(servedServiceTier) : "priority";
-				if (output.serviceTier === "priority") {
-					scaleUsageCost(output.usage, model.serviceTierCost?.priority ?? 1);
-				}
+				scaleUsageCost(output.usage, getServiceTierCostMultiplier(model, output.serviceTier));
 			}
 
 			if (streamMarkupHealing) {
