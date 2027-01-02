@@ -21,6 +21,7 @@ import type {
 	ProviderRetry,
 	RawSseEvent,
 	SimpleStreamOptions,
+	TransportActivity,
 } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
 
@@ -44,7 +45,7 @@ export interface RequestResponse {
 /** The stream hooks a trace observes, plus the signal that fails the request as a stall. */
 export type TracedStreamOptions = Pick<
 	SimpleStreamOptions,
-	"onResponse" | "onSseEvent" | "onProviderRetry" | "stallSignal"
+	"onResponse" | "onSseEvent" | "onProviderRetry" | "onTransportActivity" | "stallSignal"
 >;
 
 /** Identity of a request's trace: the model it goes to, and the id it is published under. */
@@ -63,6 +64,7 @@ export interface RequestTraceState extends RequestTraceIdentity {
 	readonly startedAt: number;
 	readonly retries: readonly ProviderRetry[];
 	readonly response: RequestResponse | undefined;
+	readonly transportActivity?: TransportActivity | undefined;
 	readonly firstFrameAt: number | undefined;
 	readonly lastFrameAt: number | undefined;
 	readonly lastPingAt: number | undefined;
@@ -99,6 +101,7 @@ export class RequestTrace {
 	/** Retries the provider made on its own, oldest first. */
 	readonly retries: ProviderRetry[] = [];
 	#response: RequestResponse | undefined;
+	#transportActivity: TransportActivity | undefined;
 	#firstFrameAt: number | undefined;
 	#lastFrameAt: number | undefined;
 	#lastPingAt: number | undefined;
@@ -146,6 +149,11 @@ export class RequestTrace {
 	/** The current attempt's response headers, once they arrived. */
 	get response(): RequestResponse | undefined {
 		return this.#response;
+	}
+
+	/** Transport-level wait blocking the request, while one runs. */
+	get transportActivity(): TransportActivity | undefined {
+		return this.#transportActivity;
 	}
 
 	/** Epoch ms of the current attempt's first data frame (keepalive pings excluded). */
@@ -229,7 +237,7 @@ export class RequestTrace {
 
 	/** `options`' response, frame and retry hooks observed by this trace, plus its stall signal. */
 	instrument(options: SimpleStreamOptions): TracedStreamOptions {
-		const { onResponse, onSseEvent, onProviderRetry } = options;
+		const { onResponse, onSseEvent, onProviderRetry, onTransportActivity } = options;
 		return {
 			onResponse: (response, model, signal) => {
 				this.#recordResponse(response);
@@ -242,6 +250,10 @@ export class RequestTrace {
 			onProviderRetry: (retry, model) => {
 				this.#recordRetry(retry);
 				onProviderRetry?.(retry, model);
+			},
+			onTransportActivity: (activity, model) => {
+				this.#recordTransportActivity(activity);
+				onTransportActivity?.(activity, model);
 			},
 			stallSignal: this.#stall.signal,
 		};
@@ -276,6 +288,7 @@ export class RequestTrace {
 	end(now = Date.now()): void {
 		if (this.#endedAt !== undefined) return;
 		this.#endedAt = now;
+		this.#transportActivity = undefined;
 		this.#notify();
 		this.#listeners.clear();
 	}
@@ -290,6 +303,7 @@ export class RequestTrace {
 			startedAt: this.startedAt,
 			retries: [...this.retries],
 			response: this.#response,
+			transportActivity: this.#transportActivity,
 			firstFrameAt: this.#firstFrameAt,
 			lastFrameAt: this.#lastFrameAt,
 			lastPingAt: this.#lastPingAt,
@@ -308,6 +322,7 @@ export class RequestTrace {
 	/** Replace every fact with a state captured on the request's own thread (mirrors only). */
 	sync(state: RequestTraceState): void {
 		this.#response = state.response;
+		this.#transportActivity = state.transportActivity;
 		this.#firstFrameAt = state.firstFrameAt;
 		this.#lastFrameAt = state.lastFrameAt;
 		this.#lastPingAt = state.lastPingAt;
@@ -363,6 +378,12 @@ export class RequestTrace {
 		} else {
 			this.#longestGapMs = Math.max(this.#longestGapMs, now - last);
 		}
+	}
+
+	#recordTransportActivity(activity: TransportActivity | undefined): void {
+		if (this.#endedAt !== undefined) return;
+		this.#transportActivity = activity;
+		this.#notify();
 	}
 
 	#recordRetry(retry: ProviderRetry): void {

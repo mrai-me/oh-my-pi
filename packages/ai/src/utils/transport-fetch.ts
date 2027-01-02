@@ -2,6 +2,7 @@ import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy
 import { isOpenCodeProvider } from "@oh-my-pi/pi-catalog/wire/opencode";
 import { stencilCloudTunnelUrl } from "@oh-my-pi/pi-catalog/wire/stencil-cloud";
 import { isUnexpectedSocketCloseMessage, resolveExtraCa, withExtraCaInit } from "@oh-my-pi/pi-utils";
+import { raceSignal } from "../auth/abort";
 import { ConnectionLostBeforeResponseError } from "../error";
 import type * as CoworkFetchModule from "../providers/cowork-fetch";
 import { withInferenceUserAgent, withoutSdkTelemetryHeaders } from "../providers/inference-headers";
@@ -15,7 +16,8 @@ const lazyCoworkFetch: FetchImpl = async (input, init) => {
 	const fn = await coworkFetchPromise;
 	return fn(input, init);
 };
-import type { Api, FetchImpl, Model } from "../types";
+import type { Api, FetchImpl, Model, TransportActivity } from "../types";
+import { rotateOpenCodeZenWgr } from "./opencode-zen-wgr";
 import { getProxyForProvider, withProxyInit } from "./proxy";
 import { createFetchRequestDebugSession, isRequestDebugEnabled } from "./request-debug";
 import type * as TunnelFetchModule from "./tunnel-fetch";
@@ -80,18 +82,29 @@ const TRANSPORT_FETCH = Symbol("omp.transportFetch");
 
 type TransportFetch = FetchImpl & { [TRANSPORT_FETCH]?: true };
 
+type TransportActivityObserver = (activity: TransportActivity | undefined, model?: Model<Api>) => void;
+
+/** Pause before launching `wgr` again after a replay still answered 429. */
+const ZEN_RETRY_PAUSE_MS = 1_000;
+
 /**
  * The one fetch every inference request goes through. Per call it applies, in
  * order: the inference User-Agent default, `NODE_EXTRA_CA_CERTS`, the
  * proxy, and `PI_REQ_DEBUG` request/response recording — then
- * calls `fetchImpl` (or the model's default fetch) exactly once. A connection
+ * calls `fetchImpl` (or the model's default fetch). It normally dispatches once;
+ * an OpenCode Zen HTTP 429 runs `wgr next --until-ok` and, after each successful
+ * rotation, cancels that response and dispatches the same request again until
+ * it no longer answers 429, the signal aborts, or rotation fails. A connection
  * the default fetch loses before the response is reported with the request's
  * elapsed time and body size.
  *
  * A request whose signal already aborted is refused with the signal's reason,
  * as `fetch` refuses it, before `beforeDispatch` and without calling
- * `fetchImpl`. `beforeDispatch` runs for every other HTTP attempt, including
- * retries, before dispatch bookkeeping; a thrown refusal prevents that attempt.
+ * `fetchImpl`. `beforeDispatch` runs before dispatch bookkeeping for every call
+ * into this transport, including retries; a thrown refusal prevents that call.
+ * OpenCode Zen retries reuse the already-transformed request without calling
+ * `beforeDispatch` again. `onTransportActivity` observes the rotation command
+ * while it runs.
  *
  * `deltaTunnel` (the request's `deltaTunnel` option, with its session id) sends
  * the provider's inference POSTs through its WebSocket delta tunnel when it has
@@ -107,6 +120,7 @@ export function transportFetch(
 	fetchImpl: FetchImpl | undefined,
 	beforeDispatch?: () => void,
 	deltaTunnel?: { sessionId?: string },
+	onTransportActivity?: TransportActivityObserver,
 ): FetchImpl {
 	const given = fetchImpl as TransportFetch | undefined;
 	if (given?.[TRANSPORT_FETCH]) return given;
@@ -144,9 +158,45 @@ export function transportFetch(
 		const extraCa = resolveExtraCa();
 		if (extraCa) init = withExtraCaInit(init, extraCa);
 		if (proxyUrl || proxyFallback) init = withProxyInit(input, init, proxyUrl, proxyFallback);
-		if (!isRequestDebugEnabled()) return base(input, init);
-		const session = await createFetchRequestDebugSession(input, init);
-		return session.wrapResponse(await base(input, init));
+		const send = async (): Promise<Response> => {
+			if (!isRequestDebugEnabled()) return base(input, init);
+			const session = await createFetchRequestDebugSession(input, init);
+			return session.wrapResponse(await base(input, init));
+		};
+		const isOpenCodeZen = (model.providerType ?? model.provider) === "opencode-zen";
+		const notifyTransportActivity = (activity: TransportActivity | undefined): void => {
+			try {
+				onTransportActivity?.(activity, model);
+			} catch {}
+		};
+		let response = await send();
+		while (isOpenCodeZen && response.status === 429 && !signal?.aborted) {
+			let rotated: boolean;
+			try {
+				rotated = await rotateOpenCodeZenWgr(signal ?? undefined, notifyTransportActivity);
+			} catch (error) {
+				await response.body?.cancel().catch(() => {});
+				throw error;
+			}
+			if (!rotated) break;
+			await response.body?.cancel().catch(() => {});
+			signal?.throwIfAborted();
+			response = await send();
+			if (response.status === 429 && !signal?.aborted) {
+				// `next --until-ok` may exit without rotating when its probe already replies ok.
+				try {
+					await raceSignal(
+						Bun.sleep(ZEN_RETRY_PAUSE_MS),
+						signal ?? undefined,
+						"opencode-zen network rotation aborted",
+					);
+				} catch (error) {
+					await response.body?.cancel().catch(() => {});
+					throw error;
+				}
+			}
+		}
+		return response;
 	};
 	if (direct.preconnect) fetch.preconnect = direct.preconnect;
 	fetch[TRANSPORT_FETCH] = true;
@@ -188,15 +238,20 @@ export function resetDispatchOriginsForTesting(): void {
 }
 
 /** Options-bag form of {@link transportFetch}; returns `options` untouched when its fetch is already built. */
-export function withTransportFetch<T extends { fetch?: FetchImpl; deltaTunnel?: boolean; sessionId?: string }>(
-	model: Model<Api>,
-	options: T,
-): T {
+export function withTransportFetch<
+	T extends {
+		fetch?: FetchImpl;
+		deltaTunnel?: boolean;
+		sessionId?: string;
+		onTransportActivity?: TransportActivityObserver;
+	},
+>(model: Model<Api>, options: T): T {
 	const fetch = transportFetch(
 		model,
 		options.fetch,
 		undefined,
 		options.deltaTunnel === true ? { sessionId: options.sessionId } : undefined,
+		options.onTransportActivity,
 	);
 	return fetch === options.fetch ? options : { ...options, fetch };
 }

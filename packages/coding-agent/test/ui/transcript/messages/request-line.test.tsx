@@ -157,6 +157,21 @@ describe("the live connection line", () => {
 			"waiting for a response",
 		);
 	});
+
+	test("a transport command shows immediately with its elapsed time until it ends", () => {
+		const { trace: request, hooks, at } = trace();
+		at(1_000);
+		hooks.onTransportActivity?.({ label: "wgr next --until-ok", startedAt: T + 1_000 });
+		at(5_000);
+		const streaming = {
+			message: signal(reply([{ type: "text", text: "Earlier content" }])),
+			request: signal(request),
+		};
+		expect(rows(streaming)).toContain("running wgr next --until-ok · 4s");
+
+		hooks.onTransportActivity?.(undefined);
+		expect(rows(streaming)).not.toContain("running wgr next --until-ok");
+	});
 });
 
 describe("the settled request note", () => {

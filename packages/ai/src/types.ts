@@ -582,6 +582,18 @@ export interface ProviderRetry {
 	/** Wait before the next attempt (ms). */
 	delayMs: number;
 }
+/**
+ * A transport-level wait that blocks a request outside the provider's own retry
+ * schedule, such as an OpenCode Zen 429 rotating WireGuard. Reported through
+ * {@link StreamOptions.onTransportActivity} while it runs and as `undefined`
+ * when it ends.
+ */
+export interface TransportActivity {
+	/** Command or operation running, shown in the request status line. */
+	readonly label: string;
+	/** Epoch ms the activity started. */
+	readonly startedAt: number;
+}
 
 /**
  * A sticky serialization change a provider made for the rest of its provider
@@ -1010,6 +1022,13 @@ export interface StreamOptions {
 	 * retries. Diagnostic only: providers ignore observer failures.
 	 */
 	onProviderRetry?: (retry: ProviderRetry, model?: Model<Api>) => void;
+	/**
+	 * Optional observer of transport-level waits that block a request (for
+	 * example an OpenCode Zen 429 rotating WireGuard). Called with the running
+	 * activity and with `undefined` when it ends. Diagnostic only: transports
+	 * ignore observer failures.
+	 */
+	onTransportActivity?: (activity: TransportActivity | undefined, model?: Model<Api>) => void;
 	/**
 	 * Optional observer of sticky provider-session serialization changes: called
 	 * once when a provider flips a latch that alters the bytes of later requests

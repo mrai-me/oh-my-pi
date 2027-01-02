@@ -9,8 +9,9 @@
  *   {@link DEFAULT_DELAY_MS} unset) after the request went out while the
  *   reply shows nothing, or once no data arrived for that delay (and at
  *   least {@link SILENT_MS}). The phase is waiting for a response, a provider
- *   retry counting down, waiting for the first event, receiving events, or no
- *   data (with the last keepalive ping). Expanded (natively a click; the
+ *   retry counting down, waiting for the first event, receiving events, a
+ *   transport command running (such as `wgr next --until-ok`), or no data
+ *   (with the last keepalive ping). Expanded (natively a click; the
  *   transcript-wide expand everywhere) it adds the endpoint, request id,
  *   timeline, event rate, counters and retries, and natively the actions:
  *   Open raw stream, Copy diagnostics, Abort & retry (F5). Natively the
@@ -26,7 +27,7 @@
  * (the spinner frame, then the rows from `term`); the note is an
  * `omp.marker.request` divider.
  */
-import type { AssistantMessage, ProviderRetry } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, ProviderRetry, TransportActivity } from "@oh-my-pi/pi-ai";
 import { type Accessor, computed, effect, type JSXNode, onCleanup, signal, untrack } from "@oh-my-pi/pi-tui";
 import { sparkline } from "@oh-my-pi/pi-tui/term/painters/chart";
 import { formatBytes, formatDuration, formatNumber } from "@oh-my-pi/pi-utils";
@@ -52,6 +53,7 @@ type RequestPhase =
 	| { readonly kind: "ended"; readonly agoMs: number }
 	| { readonly kind: "restarting" }
 	| { readonly kind: "retrying"; readonly retry: ProviderRetry; readonly remainingMs: number }
+	| { readonly kind: "transport"; readonly activity: TransportActivity; readonly elapsedMs: number }
 	| { readonly kind: "sent"; readonly sinceMs: number; readonly attempt: number }
 	| { readonly kind: "waiting"; readonly status: number; readonly sinceMs: number }
 	| { readonly kind: "receiving" }
@@ -69,6 +71,8 @@ export type RequestTerm = {
 function requestPhase(trace: RequestTrace, now: number): RequestPhase {
 	if (trace.endedAt !== undefined) return { kind: "ended", agoMs: now - trace.endedAt };
 	if (trace.restarting) return { kind: "restarting" };
+	const activity = trace.transportActivity;
+	if (activity) return { kind: "transport", activity, elapsedMs: now - activity.startedAt };
 	const retry = trace.retries.at(-1);
 	if (retry && now < retry.at + retry.delayMs) {
 		return { kind: "retrying", retry, remainingMs: retry.at + retry.delayMs - now };
@@ -108,6 +112,7 @@ function phaseTone(phase: RequestPhase): "muted" | "warning" {
 	switch (phase.kind) {
 		case "restarting":
 		case "retrying":
+		case "transport":
 			return "warning";
 		case "silent":
 			return phase.silenceMs >= SILENCE_WARN_MS ? "warning" : "muted";
@@ -128,6 +133,9 @@ function headRow(trace: RequestTrace, phase: RequestPhase): RequestRow {
 			break;
 		case "retrying":
 			text = `${retryCause(phase.retry)} · ${retryCount(phase.retry)} in ${ticking(phase.remainingMs)}`;
+			break;
+		case "transport":
+			text = `running ${phase.activity.label} · ${ticking(phase.elapsedMs)}`;
 			break;
 		case "sent":
 			text = `${phase.attempt > 1 ? `attempt ${phase.attempt} · ` : ""}waiting for a response ${ticking(phase.sinceMs)}`;
@@ -260,10 +268,11 @@ export function RequestLine(props: {
 		const now = Date.now();
 		const phase = requestPhase(trace, now);
 		const delay = props.delayMs() ?? DEFAULT_DELAY_MS;
-		if (now - trace.startedAt < delay) return undefined;
+		const transport = phase.kind === "transport";
+		if (!transport && now - trace.startedAt < delay) return undefined;
 		// A reply showing content keeps the line hidden until its request stalls: retrying, restarting, or silent for the delay.
 		const stalled = phase.kind === "silent" ? phase.silenceMs >= delay : phase.kind !== "receiving";
-		if (props.content() && !stalled) return undefined;
+		if (props.content() && !stalled && !transport) return undefined;
 		return {
 			head: headRow(trace, phase),
 			details: detailRows(trace, now),

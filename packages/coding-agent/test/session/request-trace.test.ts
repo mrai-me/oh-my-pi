@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setSystemTime, vi } from "bun:test";
-import type { AssistantMessage, ProviderRetry, RawSseEvent } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage, ProviderRetry, RawSseEvent, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { RequestMonitor } from "../../src/session/request-trace";
 
@@ -30,7 +30,7 @@ const frame = (event: string | null, data = "{}"): RawSseEvent => ({ event, data
 const keepAlive: RawSseEvent = { event: null, data: "", raw: [": keep-alive"], comment: "keep-alive" };
 
 /** A monitor with one live request begun at `T`, and its instrumented hooks. */
-function begin(forward: { onSseEvent?: () => void; onProviderRetry?: () => void } = {}) {
+function begin(forward: SimpleStreamOptions = {}) {
 	setSystemTime(new Date(T));
 	const monitor = new RequestMonitor();
 	const trace = monitor.begin(model);
@@ -216,5 +216,23 @@ describe("RequestTrace", () => {
 		const next = monitor.begin(model);
 		monitor.finish(reply());
 		expect(next.restart()).toBe(false);
+	});
+
+	it("tracks transport activity and forwards it to the caller", () => {
+		const onTransportActivity = vi.fn();
+		const { trace, hooks, at } = begin({ onTransportActivity });
+		const activity = { label: "wgr next --until-ok", startedAt: T + 1_000 };
+		at(1_000);
+		hooks.onTransportActivity?.(activity);
+
+		expect(trace.transportActivity).toEqual(activity);
+		expect(trace.capture().transportActivity).toEqual(activity);
+		expect(onTransportActivity).toHaveBeenCalledWith(activity, undefined);
+
+		at(2_000);
+		hooks.onTransportActivity?.(undefined);
+		expect(trace.transportActivity).toBeUndefined();
+		expect(trace.capture().transportActivity).toBeUndefined();
+		expect(onTransportActivity).toHaveBeenLastCalledWith(undefined, undefined);
 	});
 });

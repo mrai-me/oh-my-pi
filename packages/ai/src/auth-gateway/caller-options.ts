@@ -108,6 +108,7 @@ const OPTION_TIERS = {
 	onResponse: "server",
 	onSseEvent: "server",
 	onProviderRetry: "server",
+	onTransportActivity: "server",
 	onProviderLatch: "server",
 	stallSignal: "server",
 	execHandlers: "server",
