@@ -1,6 +1,6 @@
 // Model-lineage compat for "kimi"; regenerated from the frozen census using class taxonomy selectors.
 
-class "kimi" {
+class "kimi" priority=1 {
 	// Kimi chat templates can revise bytes they have already streamed: a leaned-on
 	// thinking opener reclassifies visible text as reasoning, and native
 	// section/tool-call tokens are carved out of the visible channel mid-stream.
