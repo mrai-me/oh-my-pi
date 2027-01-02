@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { setTimeout as abortableDelay, scheduler } from "node:timers/promises";
+import { setTimeout as abortableDelay, scheduler, setImmediate as nextTurnOfLoop } from "node:timers/promises";
 import { AgentBusyError } from "@oh-my-pi/pi-agent-core";
 import type { ApiKey, AssistantRetryRecovery } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
@@ -277,15 +277,14 @@ describe("AgentSession retry recovery", () => {
 		});
 	});
 
-	// A turn started by a background result leaves the session idle while it waits to retry, so an arrival
+	// A turn started by a background result leaves the session idle while it waits to retry, so a typed prompt
 	// starts a turn of its own. When that fails too, it takes over the wait and must still be retried (#25102).
 	it.each([
-		{ arrival: "background result", wait: "backoff", error: RETRIABLE_SERVER_ERROR },
-		{ arrival: "typed prompt", wait: "backoff", error: RETRIABLE_SERVER_ERROR },
-		{ arrival: "background result", wait: "usage-limit wait", error: USAGE_LIMIT_ERROR },
-		{ arrival: "background result", wait: "saved-reset check", error: USAGE_LIMIT_ERROR },
-		{ arrival: "background result", wait: "account switch", error: ACCOUNT_DENIED_ERROR },
-	])("still retries after a $arrival fails during the $wait", async ({ arrival, wait, error }) => {
+		{ wait: "backoff", error: RETRIABLE_SERVER_ERROR },
+		{ wait: "usage-limit wait", error: USAGE_LIMIT_ERROR },
+		{ wait: "saved-reset check", error: USAGE_LIMIT_ERROR },
+		{ wait: "account switch", error: ACCOUNT_DENIED_ERROR },
+	])("still retries after a typed prompt fails during the $wait", async ({ wait, error }) => {
 		if (wait === "saved-reset check") {
 			// A throttled listing makes the check wait before it asks again.
 			const throttled = { error: "Rate limited", retryAfterMs: 1_000, availableCount: 0, credits: [], active: true };
@@ -342,14 +341,78 @@ describe("AgentSession retry recovery", () => {
 		await prompt("Start the jobs");
 		jobs.register("bash", "build", async () => "build passed", { ownerId: "Main" });
 		await firstWaiting.promise;
-		if (arrival === "typed prompt") await session.prompt("Any progress?");
-		else jobs.register("bash", "tests", async () => "tests passed", { ownerId: "Main" });
-		await jobs.drainDeliveries({ filter: { ownerId: "Main" } });
+		await session.prompt("Any progress?");
 		await session.waitForIdle();
 
 		expect(mock.calls).toHaveLength(4);
 		expect(retryEndEvents).toEqual([expect.objectContaining({ attempt: 2, success: true })]);
 		expect(agent.state.messages.at(-1)).toMatchObject({ content: [{ type: "text", text: "recovered" }] });
+	});
+
+	// More arrivals than `retry.maxRetries`: started as turns of their own, they would use up every attempt (#25102).
+	it.each([
+		// The results join the retry's run; the peer message gets a turn after it.
+		{ end: "succeeds", requests: 5, retryEnd: { success: true, attempt: 1 } },
+		{ end: "runs out of attempts", requests: 5, retryEnd: { success: false, attempt: 2 } },
+		{ end: "is cancelled", requests: 3, retryEnd: { success: false, attempt: 1 } },
+	])("holds background results and peer messages until the retry $end", async ({ end, requests, retryEnd }) => {
+		const jobs = new AsyncJobManager({});
+		const failure = { throw: RETRIABLE_SERVER_ERROR };
+		const retried: MockResponse[] =
+			end === "succeeds"
+				? [{ content: ["recovered"] }, { content: ["read the results"] }]
+				: end === "is cancelled"
+					? []
+					: [failure, failure];
+		const { session, mock, retryEndEvents, prompt, schedulerWait } = start({
+			agentId: "Main",
+			asyncJobManager: jobs,
+			retry: { "retry.maxRetries": 2 },
+			mock: { responses: [{ content: ["started"] }, failure, ...retried, { content: ["read the arrivals"] }] },
+		});
+		const waiting = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const windowOpened = Promise.withResolvers<void>();
+		const closeWindow = Promise.withResolvers<void>();
+		let held = false;
+		const advanceClock = schedulerWait.getMockImplementation()!;
+		schedulerWait.mockImplementation(async (delayMs, options) => {
+			if (!held && session.isRetrying) {
+				held = true;
+				waiting.resolve();
+				if (end === "is cancelled") await abortableDelay(60_000, undefined, options);
+				await release.promise;
+			} else if (held) {
+				// The arrivals share one delivery window; nothing else waits before the release.
+				windowOpened.resolve();
+				await closeWindow.promise;
+			}
+			return advanceClock(delayMs, options);
+		});
+		await prompt("Start the jobs");
+		jobs.register("bash", "build", async () => "build passed", { ownerId: "Main" });
+		await waiting.promise;
+
+		const arrivals = ["lint passed", "tests passed", "docs passed"];
+		for (const result of arrivals) {
+			jobs.register("bash", result, async () => result, { ownerId: "Main" });
+		}
+		await session.deliverIrcMessage({ id: "peer", from: "Peer", to: "Main", body: "peer is done", ts: Date.now() });
+		await windowOpened.promise;
+		while (jobs.getDeliveryState({ ownerId: "Main" }).queued < arrivals.length) await nextTurnOfLoop();
+		closeWindow.resolve();
+		// The window closes, and would start a turn, before the retry goes on.
+		await nextTurnOfLoop();
+		expect(mock.calls).toHaveLength(2);
+
+		if (end === "is cancelled") await session.abort();
+		else release.resolve();
+		await session.waitForRunEnd();
+
+		expect(mock.calls).toHaveLength(requests);
+		expect(retryEndEvents).toEqual([expect.objectContaining(retryEnd)]);
+		const sent = JSON.stringify(session.messages);
+		for (const text of [...arrivals, "peer is done"]) expect(sent).toContain(text);
 	});
 
 	it("does not issue another provider request when a retry races session abort", async () => {
